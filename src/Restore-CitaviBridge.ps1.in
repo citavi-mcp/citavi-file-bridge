@@ -1,0 +1,82 @@
+﻿[CmdletBinding()]
+param(
+ [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$SessionToken,
+ [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$ProjectKey,
+ [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$OriginalSessionToken,
+ [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$OriginalRequestId,
+ [switch]$AllowLegacyNonPlanTestProtocol
+)
+$ErrorActionPreference='Stop'
+function ReadJournalScalar([Xml.XmlElement]$node){
+ if($node.SelectNodes('*').Count){throw 'Journalwert ist kein Skalar.'}
+ $encoding=$node.GetAttribute('encoding')
+ if(!$encoding){return $node.InnerText}
+ if($encoding -cne 'base64-utf16le'){throw 'Unbekannte Journalwertkodierung.'}
+ try{$bytes=[Convert]::FromBase64String($node.InnerText)}catch{throw 'Ungueltiger kodierter Journalwert.'}
+ if($bytes.Length%2 -ne 0 -or [Convert]::ToBase64String($bytes) -cne $node.InnerText){throw 'Nichtkanonischer kodierter Journalwert.'}
+ $chars=[char[]]::new($bytes.Length/2)
+ for($i=0;$i -lt $chars.Length;$i++){$chars[$i]=[char]([int]$bytes[2*$i] -bor ([int]$bytes[2*$i+1] -shl 8))}
+ return [string]::new($chars)
+}
+function CheckRestorable([string]$text,[string]$name){
+ if($text.Length -gt 0 -and [string]::IsNullOrWhiteSpace($text)){throw ('Mehrdeutiger Whitespace-Journalwert: '+$name+'; kodierten Originalwert manuell pruefen.')}
+ if($text.Contains([string][char]0xFFFD)){throw ('Beschaedigter Originalwert darf nicht neu geschrieben werden: '+$name)}
+ try{[void][Xml.XmlConvert]::VerifyXmlChars($text)}catch{throw ('XML-ungueltiger Originalwert darf nicht neu geschrieben werden: '+$name)}
+}
+$root={{BRIDGE_ROOT_PS}}
+$expectedPath={{PROJECT_PATH_PS}}
+$expectedType={{PROJECT_TYPE_PS}}
+$cloudWritesEnabled={{CLOUD_WRITES_PS}}
+$cloudOriginalWritesEnabled={{CLOUD_ORIGINAL_WRITES_PS}}
+$anyCloudWrites=($cloudWritesEnabled -or $cloudOriginalWritesEnabled)
+if($cloudWritesEnabled -and $cloudOriginalWritesEnabled){throw 'Test- und Originalmodus schliessen sich gegenseitig aus; kein Restore-Auftrag versandt.'}
+if($AllowLegacyNonPlanTestProtocol -and ($expectedType -cne 'DesktopCloud' -or !$cloudWritesEnabled -or $cloudOriginalWritesEnabled)){throw 'AllowLegacyNonPlanTestProtocol ist nur im Cloud-Testmodus zulaessig und im Originalmodus immer verboten; kein Restore-Auftrag versandt.'}
+if($expectedType -ceq 'DesktopCloud' -and !$anyCloudWrites){throw 'Cloud-Prototyp ist ReadOnly; kein Restore-Auftrag versandt.'}
+if($expectedType -ceq 'DesktopCloud' -and $anyCloudWrites){
+ if($cloudOriginalWritesEnabled){
+  throw 'Im Cloud-Originalmodus ist direkter Restore gesperrt; verwende stattdessen: Bruecke.ps1 plan -TargetOperation undo -OriginalSessionToken <Sitzung> -UndoRequestId <Auftrag> (danach anwenden mit Hash und Archiv).'
+ }
+ if(!$AllowLegacyNonPlanTestProtocol){
+  throw 'Im Cloud-Testmodus ist direkter Restore standardmaessig gesperrt; verwende stattdessen: Bruecke.ps1 plan -TargetOperation undo -OriginalSessionToken <Sitzung> -UndoRequestId <Auftrag> (danach anwenden mit Hash und Archiv).'
+ }
+}
+$journalPath=Join-Path (Join-Path $root $OriginalSessionToken) ($OriginalRequestId+'.journal.xml')
+$journal=New-Object Xml.XmlDocument
+$journal.PreserveWhitespace=$true
+$journal.XmlResolver=$null
+$xmlSettings=New-Object Xml.XmlReaderSettings
+$xmlSettings.DtdProcessing=[Xml.DtdProcessing]::Prohibit
+$xmlSettings.XmlResolver=$null
+$xmlSettings.MaxCharactersInDocument=67108864
+$reader=[Xml.XmlReader]::Create($journalPath,$xmlSettings)
+try{$journal.Load($reader)}finally{$reader.Dispose()}
+$j=$journal.DocumentElement
+$samePath=if($expectedType -ceq 'DesktopCloud'){[string]::Equals([string]$j.projectPath,$expectedPath,[StringComparison]::Ordinal)}else{[string]::Equals([string]$j.projectPath,$expectedPath,[StringComparison]::OrdinalIgnoreCase)}
+if($j.get_Name() -cne 'journal' -or $j.state -cne 'applied' -or $j.projectKey -cne $ProjectKey -or
+ $j.projectName -cne {{PROJECT_NAME_PS}} -or !$samePath -or $j.requestId -cne $OriginalRequestId){
+ throw 'Das Journal ist nicht als angewendeter Auftrag fuer diese Testkopie verifiziert.'
+}
+$entries=@($j.SelectNodes('change'))
+if($entries.Count -lt 1 -or $entries.Count -gt 100){throw 'Journal muss 1 bis 100 Feldaenderungen enthalten.'}
+$rows=@(foreach($change in $entries){
+ if(!$change.GetAttribute('id') -or !$change.GetAttribute('field')){throw 'Unvollstaendige Aenderungsidentitaet im Journal.'}
+ if($change.GetAttribute('field') -ceq 'CitationKey'){throw 'CitationKey-Journale koennen nicht ueber restore/apply-batch wiederhergestellt werden; verwende stattdessen die Operation undo (im Cloud-Planmodus: Bruecke.ps1 plan -TargetOperation undo ...).'}
+ foreach($name in 'before','after','actual'){
+  if($change.SelectNodes($name).Count -ne 1 -or @($change.SelectSingleNode($name).ChildNodes | Where-Object {$_.NodeType -eq [Xml.XmlNodeType]::Element}).Count -ne 0){throw ('Unvollstaendiger oder mehrdeutiger Journalwert: '+$name)}
+  $text=ReadJournalScalar $change.SelectSingleNode($name)
+  if($name -ceq 'before'){CheckRestorable $text $name}
+ }
+ $actual=ReadJournalScalar $change.SelectSingleNode('actual');$after=ReadJournalScalar $change.SelectSingleNode('after');$before=ReadJournalScalar $change.SelectSingleNode('before')
+ if($change.verified -cne 'true' -or $actual -cne $after){throw 'Unverifizierter Ausgang; zuerst Journal und echte Felder abgleichen.'}
+ [pscustomobject]@{id=[string]$change.id;field=[string]$change.field;expected=$after;value=$before}
+})
+if($rows.Count -lt 1){throw 'Leeres Journal.'}
+# This compensation is a NEW batch in the explicitly supplied NEW session, checked against the current values.
+$plan=Join-Path (Join-Path $root $SessionToken) ('restore-'+[guid]::NewGuid().ToString('N')+'.json')
+$rows|ConvertTo-Json -Depth 4|Set-Content -LiteralPath $plan -Encoding UTF8
+$invokeArgs=@{SessionToken=$SessionToken;ProjectKey=$ProjectKey;Operation='apply-batch';ChangesFile=$plan}
+if($AllowLegacyNonPlanTestProtocol){$invokeArgs.AllowLegacyNonPlanTestProtocol=$true}
+$reply=[xml](& (Join-Path $PSScriptRoot 'Invoke-CitaviBridge.ps1') @invokeArgs)
+$receipt=[pscustomobject]@{sourceSession=$OriginalSessionToken;sourceRequest=$OriginalRequestId;restoredInSession=$SessionToken;compensationRequest=[string]$reply.result.requestId;compensationJournal=[string]$reply.result.journal}
+$receipt|ConvertTo-Json|Set-Content -LiteralPath ($plan+'.receipt.json') -Encoding UTF8
+$reply.OuterXml

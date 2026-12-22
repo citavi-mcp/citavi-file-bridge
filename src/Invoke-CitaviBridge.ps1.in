@@ -1,0 +1,477 @@
+﻿[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$SessionToken,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$ProjectKey,
+    [ValidateSet('status','list','get-field','apply-batch','undo','snapshot','save','import-record','create-category-paths','assign-categories','rename-categories','prepare-person-plan','rename-person','replace-reference-persons','merge-persons','undo-persons','prepare-relation-plan','merge-periodicals','set-reference-periodical','set-parent-reference','convert-commentary','undo-relations','prepare-write-plan','apply-write-plan','compare-write-state','rebaseline-write-state','describe-type','find-members','inspect-object','list-categories-tree','list-knowledge-items','list-organizer','list-project-entities','get-citation-style','find-citavi-duplicates','lookup-identifier','export-ris','list-attachments','export-attachment','pdf-extract-text','pdf-search-text','create-knowledge-item','update-knowledge-item','add-pdf-highlight','undo-knowledge','reorder-categories','reorder-organizer','add-subheading','set-citation-style','assign-groups','assign-keywords','add-reference-link','add-task','update-task','add-saved-search','undo-organize')][string]$Operation='status',
+    [string]$Id,[string]$Field,[string]$ChangesFile,[string]$RecordFile,[string]$CategoryCommandFile,[string]$PersonCommandFile,[string]$RelationCommandFile,[string]$KnowledgeCommandFile,[string]$OrganizeCommandFile,
+    [string]$LocationId,[string]$Kind,[string]$Query,[string]$TypeName,[string]$Identifier,[string]$IdentifierType,[string]$StartPage,[string]$EndPage,[string]$TriggerCache,[string]$AllowLinked,
+    [string]$PlanFile,[string]$ArchiveEvidenceFile,
+    [ValidateSet('apply-batch','create-category-paths','assign-categories','rename-categories','import-record','rename-person','replace-reference-persons','merge-persons','undo','undo-persons','merge-periodicals','set-reference-periodical','set-parent-reference','convert-commentary','undo-relations','create-knowledge-item','update-knowledge-item','add-pdf-highlight','undo-knowledge','reorder-categories','reorder-organizer','add-subheading','set-citation-style','assign-groups','assign-keywords','add-reference-link','add-task','update-task','add-saved-search','undo-organize')][string]$TargetOperation='apply-batch',
+    [ValidatePattern('^[a-f0-9]{64}$')][string]$PlanSha256,
+    [ValidatePattern('^[a-f0-9]{32}$')][string]$OriginalSessionToken,
+    [ValidatePattern('^[a-f0-9]{32}$')][string]$UndoRequestId,
+    [ValidateRange(0,2147483647)][int]$Offset=0,
+    [ValidateRange(1,200)][int]$Limit=50,
+    [ValidateRange(1,120)][int]$TimeoutSeconds=20,
+    [switch]$AllowLegacyNonPlanTestProtocol
+)
+$ErrorActionPreference='Stop'
+function ReadStrictUtf8([string]$path){
+    $resolved=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path)
+    $bytes=[IO.File]::ReadAllBytes($resolved)
+    $offset=0
+    if($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF){$offset=3}
+    # Decode bytes directly: StreamReader/ReadAllText auto-detect UTF-16 BOMs.
+    try{return [Text.UTF8Encoding]::new($false,$true).GetString($bytes,$offset,$bytes.Length-$offset)}
+    catch{throw 'ChangesFile muss strikt UTF-8 sein (UTF-8-BOM erlaubt); ANSI/UTF-16 wird nicht umkodiert.'}
+}
+function AssertUniqueJsonMembers([string]$text){
+    # Validate member identity before ConvertFrom-Json can silently keep the last value.
+    $scan=@{Text=$text;Index=0;Depth=0}
+    function SkipJsonSpace {while($scan.Index -lt $scan.Text.Length -and " `t`r`n".IndexOf($scan.Text[$scan.Index]) -ge 0){$scan.Index++}}
+    function ReadJsonString {
+        if($scan.Index -ge $scan.Text.Length -or $scan.Text[$scan.Index] -ne '"'){throw 'JSON-String erwartet.'}
+        $scan.Index++;$value=[Text.StringBuilder]::new()
+        while($scan.Index -lt $scan.Text.Length){
+            $ch=$scan.Text[$scan.Index];$scan.Index++
+            if($ch -eq '"'){return $value.ToString()}
+            if([int]$ch -lt 32){throw 'Unmaskiertes JSON-Steuerzeichen.'}
+            if($ch -ne '\'){[void]$value.Append($ch);continue}
+            if($scan.Index -ge $scan.Text.Length){throw 'Unvollstaendiger JSON-Escape.'}
+            $escape=$scan.Text[$scan.Index];$scan.Index++
+            switch -CaseSensitive ($escape){
+                '"' {[void]$value.Append('"')}
+                '\' {[void]$value.Append('\')}
+                '/' {[void]$value.Append('/')}
+                'b' {[void]$value.Append([char]8)}
+                'f' {[void]$value.Append([char]12)}
+                'n' {[void]$value.Append([char]10)}
+                'r' {[void]$value.Append([char]13)}
+                't' {[void]$value.Append([char]9)}
+                'u' {
+                    if($scan.Index+4 -gt $scan.Text.Length){throw 'Unvollstaendiger Unicode-Escape.'}
+                    $hex=$scan.Text.Substring($scan.Index,4)
+                    if($hex -cnotmatch '\A[0-9a-fA-F]{4}\z'){throw 'Ungueltiger Unicode-Escape.'}
+                    [void]$value.Append([char][Convert]::ToInt32($hex,16));$scan.Index+=4
+                }
+                default {throw 'Ungueltiger JSON-Escape.'}
+            }
+        }
+        throw 'Nicht abgeschlossener JSON-String.'
+    }
+    function ReadJsonValue {
+        SkipJsonSpace
+        if($scan.Index -ge $scan.Text.Length){throw 'JSON-Wert fehlt.'}
+        $ch=$scan.Text[$scan.Index]
+        if($ch -eq '"'){$null=ReadJsonString;return}
+        if($ch -eq '{' -or $ch -eq '['){
+            $scan.Depth++;if($scan.Depth -gt 64){throw 'JSON-Verschachtelung zu tief.'}
+            $object=$ch -eq '{';$end=if($object){'}'}else{']'};$scan.Index++;SkipJsonSpace
+            $keys=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            if($scan.Index -lt $scan.Text.Length -and $scan.Text[$scan.Index] -eq $end){$scan.Index++;$scan.Depth--;return}
+            while($true){
+                if($object){
+                    SkipJsonSpace;$key=ReadJsonString
+                    if(!$keys.Add($key)){throw ('Doppeltes oder mehrdeutiges JSON-Mitglied: '+$key)}
+                    SkipJsonSpace;if($scan.Index -ge $scan.Text.Length -or $scan.Text[$scan.Index] -ne ':'){throw 'JSON-Doppelpunkt fehlt.'};$scan.Index++
+                }
+                ReadJsonValue;SkipJsonSpace
+                if($scan.Index -ge $scan.Text.Length){throw 'Nicht abgeschlossener JSON-Container.'}
+                $separator=$scan.Text[$scan.Index];$scan.Index++
+                if($separator -eq $end){$scan.Depth--;return}
+                if($separator -ne ','){throw 'JSON-Komma fehlt.'}
+            }
+        }
+        $literal=[regex]::Match($scan.Text.Substring($scan.Index),'\A(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)')
+        if(!$literal.Success){throw 'Ungueltiger JSON-Wert.'};$scan.Index+=$literal.Length
+    }
+    ReadJsonValue;SkipJsonSpace
+    if($scan.Index -ne $scan.Text.Length){throw 'Unerwartete Zeichen nach JSON-Wert.'}
+}
+function CheckScalar($value,[string]$name){
+    if($value -isnot [string]){throw ('JSON-Eigenschaft muss ein String sein: '+$name)}
+    if($value.Contains([string][char]0xFFFD)){throw ('Ersatzzeichen U+FFFD ist nicht erlaubt: '+$name)}
+    try{[void][Xml.XmlConvert]::VerifyXmlChars($value)}catch{throw ('XML-ungueltiges Zeichen: '+$name)}
+    if($value.Length -gt 0 -and [string]::IsNullOrWhiteSpace($value)){throw ('Reiner Whitespace ist kein Feldwert: '+$name)}
+}
+function EncodeOldValue([string]$value){
+    $bytes=[byte[]]::new($value.Length*2)
+    for($i=0;$i -lt $value.Length;$i++){$code=[int][char]$value[$i];$bytes[2*$i]=[byte]($code -band 255);$bytes[2*$i+1]=[byte]($code -shr 8)}
+    return [Convert]::ToBase64String($bytes)
+}
+function CheckEncodedOldValue($value){
+    if($value -isnot [string]){throw 'expectedBase64Utf16 muss ein JSON-String sein.'}
+    try{$bytes=[Convert]::FromBase64String($value)}catch{throw 'Ungueltiger Base64-Altwert.'}
+    if($bytes.Length%2 -ne 0 -or [Convert]::ToBase64String($bytes) -cne $value){throw 'Nichtkanonischer UTF16-Altwert.'}
+}
+$root={{BRIDGE_ROOT_PS}}
+$expectedPath={{PROJECT_PATH_PS}}
+$expectedType={{PROJECT_TYPE_PS}}
+$cloudWritesEnabled={{CLOUD_WRITES_PS}}
+$cloudOriginalWritesEnabled={{CLOUD_ORIGINAL_WRITES_PS}}
+$anyCloudWrites=($cloudWritesEnabled -or $cloudOriginalWritesEnabled)
+if($cloudWritesEnabled -and $cloudOriginalWritesEnabled){throw 'Test- und Originalmodus schliessen sich gegenseitig aus; nichts versandt.'}
+if($AllowLegacyNonPlanTestProtocol -and ($expectedType -cne 'DesktopCloud' -or !$cloudWritesEnabled -or $cloudOriginalWritesEnabled)){throw 'AllowLegacyNonPlanTestProtocol ist nur im Cloud-Testmodus zulaessig und im Originalmodus immer verboten; nichts versandt.'}
+if($ArchiveEvidenceFile -and $Operation -cnotin @('apply-write-plan','save','rebaseline-write-state')){throw 'ArchiveEvidenceFile ist nur fuer apply-write-plan, rebaseline-write-state oder save zulaessig; nichts versandt.'}
+function VerifyOriginalArchiveEvidence([Xml.XmlElement]$ev){
+    if($null -eq $ev -or ![string]::Equals($ev.get_Name(),'archiveEvidence',[StringComparison]::Ordinal) -or ![string]::IsNullOrEmpty($ev.NamespaceURI) -or
+       ![string]::Equals($ev.GetAttribute('schema'),'1',[StringComparison]::Ordinal) -or
+       ![string]::Equals($ev.GetAttribute('projectKey'),$ProjectKey,[StringComparison]::Ordinal) -or
+       ![string]::Equals($ev.GetAttribute('projectPath'),$expectedPath,[StringComparison]::Ordinal) -or
+       ![string]::Equals($ev.GetAttribute('projectName'),{{PROJECT_NAME_PS}},[StringComparison]::Ordinal) -or
+       ![string]::Equals($ev.GetAttribute('referenceIdsVerified'),'true',[StringComparison]::Ordinal) -or
+       ![string]::Equals($ev.GetAttribute('attachmentMappingVerified'),'true',[StringComparison]::Ordinal) -or
+       ![string]::Equals($ev.GetAttribute('crcVerified'),'true',[StringComparison]::Ordinal)){
+        throw 'Original-Archivbeleg unvollstaendig oder passt nicht zum Projekt; nichts versandt.'
+    }
+    $createdRaw=$ev.GetAttribute('archiveCreatedUtc');$inspectedRaw=$ev.GetAttribute('inspectedUtc')
+    $created=[DateTimeOffset]::MinValue;$inspected=[DateTimeOffset]::MinValue
+    if([string]::IsNullOrWhiteSpace($createdRaw) -or $createdRaw -cnotmatch '(?:Z|[+-]00:00)\z' -or ![DateTimeOffset]::TryParse($createdRaw,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind,[ref]$created) -or $created.Offset -ne [TimeSpan]::Zero -or
+       [string]::IsNullOrWhiteSpace($inspectedRaw) -or $inspectedRaw -cnotmatch '(?:Z|[+-]00:00)\z' -or ![DateTimeOffset]::TryParse($inspectedRaw,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind,[ref]$inspected) -or $inspected.Offset -ne [TimeSpan]::Zero){
+        throw 'Original-Archivbeleg: archiveCreatedUtc und inspectedUtc muessen gueltige UTC-Zeitstempel sein; nichts versandt.'
+    }
+    $now=[DateTimeOffset]::UtcNow
+    if($created -gt $now -or $inspected -gt $now -or $inspected -lt $created -or ($now - $created) -ge [TimeSpan]::FromHours(24) -or ($now - $inspected) -ge [TimeSpan]::FromHours(24)){
+        throw 'Original-Archivbeleg zukuenftig oder nicht juenger als 24 Stunden; nichts versandt.'
+    }
+    $expectedSha=$ev.GetAttribute('archiveSha256')
+    if($expectedSha -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Original-Archivbeleg: archiveSha256 ungueltig; nichts versandt.'}
+    $archPath=$ev.GetAttribute('archivePath')
+    if([string]::IsNullOrWhiteSpace($archPath) -or $archPath.StartsWith('\\') -or $archPath.StartsWith('//')){throw 'Original-Archivbeleg: lokaler archivePath ohne UNC/ADS erforderlich; nichts versandt.'}
+    $archFull=[IO.Path]::GetFullPath($archPath)
+    if($archFull.Length -lt 3 -or $archFull.StartsWith('\\') -or $archFull.Substring(2).Contains(':')){throw 'Original-Archivbeleg: lokaler archivePath ohne UNC/ADS erforderlich; nichts versandt.'}
+    if(!(Test-Path -LiteralPath $archFull -PathType Leaf)){throw 'Original-Archivbeleg: Archivdatei existiert nicht; nichts versandt.'}
+    $stream=[IO.File]::Open($archFull,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    $zip=$null
+    try{
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$actualSha=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+        if(![string]::Equals($actualSha,$expectedSha,[StringComparison]::Ordinal)){throw 'Original-Archivbeleg: SHA-256 stimmt nicht mit der Archivdatei ueberein; nichts versandt.'}
+        $stream.Position=0
+        Add-Type -AssemblyName System.IO.Compression
+        try{$zip=New-Object IO.Compression.ZipArchive($stream,[IO.Compression.ZipArchiveMode]::Read,$true)}catch{throw 'Original-Archivbeleg: Archivdatei ist kein gueltiges ZIP-Archiv; nichts versandt.'}
+        $infos=@($zip.Entries | Where-Object {[string]::Equals($_.FullName.Replace('\','/'),'ArchiveInfo.json',[StringComparison]::Ordinal)})
+        if($infos.Count -ne 1 -or $infos[0].Length -lt 2 -or $infos[0].Length -gt 65536){throw 'Original-Archivbeleg: eindeutige ArchiveInfo.json fehlt im ZIP; nichts versandt.'}
+        $infoStream=$infos[0].Open()
+        $infoMem=New-Object IO.MemoryStream
+        try{
+            $buf=[byte[]]::new(4096)
+            $infoTotal=0
+            while($true){
+                $n=$infoStream.Read($buf,0,$buf.Length)
+                if($n -le 0){break}
+                $infoTotal+=$n
+                if($infoTotal -gt 65536){throw 'Original-Archivbeleg: ArchiveInfo.json ueberschreitet 64 KiB; nichts versandt.'}
+                $infoMem.Write($buf,0,$n)
+            }
+            $infoBytes=$infoMem.ToArray()
+        }finally{$infoMem.Dispose();$infoStream.Dispose()}
+        if($infoBytes.Length -lt 2){throw 'Original-Archivbeleg: ArchiveInfo.json ist leer; nichts versandt.'}
+        $infoOffset=0
+        if($infoBytes.Length -ge 3 -and $infoBytes[0] -eq 0xEF -and $infoBytes[1] -eq 0xBB -and $infoBytes[2] -eq 0xBF){$infoOffset=3}
+        try{
+            $infoText=[Text.UTF8Encoding]::new($false,$true).GetString($infoBytes,$infoOffset,$infoBytes.Length-$infoOffset)
+            AssertUniqueJsonMembers $infoText
+            $infoObj=ConvertFrom-Json -InputObject $infoText
+        }catch{throw 'Original-Archivbeleg: ArchiveInfo.json unlesbar; nichts versandt.'}
+        if($null -eq $infoObj -or $infoObj.OriginalProjectName -isnot [string] -or ![string]::Equals($infoObj.OriginalProjectName,{{PROJECT_NAME_PS}},[StringComparison]::Ordinal)){throw 'Original-Archivbeleg: ArchiveInfo.json gehoert nicht zum gebundenen Projekt; nichts versandt.'}
+        $infoTime=[DateTimeOffset]::MinValue
+        if($infoObj.ArchiveDateTime -isnot [string] -or [string]::IsNullOrWhiteSpace($infoObj.ArchiveDateTime) -or ![DateTimeOffset]::TryParse($infoObj.ArchiveDateTime,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind,[ref]$infoTime)){throw 'Original-Archivbeleg: ArchiveInfo.json ArchiveDateTime ungueltig; nichts versandt.'}
+        $infoUtc=$infoTime.UtcDateTime
+        if($infoUtc -gt $now.UtcDateTime -or ($now.UtcDateTime - $infoUtc) -ge [TimeSpan]::FromHours(24) -or $infoUtc -ne $created.UtcDateTime){throw 'Original-Archivbeleg: ArchiveInfo.json ArchiveDateTime zukuenftig, nicht juenger als 24 Stunden oder abweichend von archiveCreatedUtc; nichts versandt.'}
+        $dbs=@($zip.Entries | Where-Object {!$_.FullName.EndsWith('/') -and !$_.FullName.EndsWith('\') -and $_.FullName.EndsWith('.ctv6',[StringComparison]::OrdinalIgnoreCase)})
+        if($dbs.Count -ne 1 -or $dbs[0].Length -lt 16){throw 'Original-Archivbeleg: eindeutige .ctv6-Datenbank fehlt im ZIP; nichts versandt.'}
+        $head=[byte[]]::new(16);$totalRead=0
+        $dbStream=$dbs[0].Open()
+        try{while($totalRead -lt 16){$read=$dbStream.Read($head,$totalRead,16-$totalRead);if($read -le 0){break};$totalRead+=$read}}finally{$dbStream.Dispose()}
+        if($totalRead -ne 16 -or ![string]::Equals([Text.Encoding]::ASCII.GetString($head,0,16),"SQLite format 3`0",[StringComparison]::Ordinal)){throw 'Original-Archivbeleg: .ctv6 im ZIP hat keinen gueltigen SQLite-Header; nichts versandt.'}
+    }finally{
+        if($null -ne $zip){$zip.Dispose()}
+        $stream.Dispose()
+    }
+}
+function ProjectPathMatches([string]$actual){
+    if($expectedType -ceq 'DesktopCloud'){return [string]::Equals($actual,$expectedPath,[StringComparison]::Ordinal)}
+    return [string]::Equals($actual,$expectedPath,[StringComparison]::OrdinalIgnoreCase)
+}
+$session=Join-Path $root $SessionToken
+$manifestSettings=New-Object Xml.XmlReaderSettings;$manifestSettings.DtdProcessing=[Xml.DtdProcessing]::Prohibit;$manifestSettings.XmlResolver=$null;$manifestSettings.MaxCharactersInDocument=65536;$manifestReader=[Xml.XmlReader]::Create((Join-Path $session 'manifest.xml'),$manifestSettings);try{$manifest=New-Object Xml.XmlDocument;$manifest.XmlResolver=$null;$manifest.Load($manifestReader)}finally{$manifestReader.Dispose()}
+$m=$manifest.DocumentElement
+if($m.GetAttribute('attemptProtocol') -cne '1'){throw 'Client v9 benoetigt eine gestartete v9-Bruecke mit attemptProtocol=1; nichts versandt.'}
+if($m.version -ne '6' -or $m.session -cne $SessionToken -or
+   $m.projectKey -cne $ProjectKey -or $m.projectName -cne {{PROJECT_NAME_PS}} -or
+   $m.projectType -cne $expectedType -or !(ProjectPathMatches ([string]$m.projectPath)) -or $m.directory -ine $session){
+    throw 'Projekt oder Sitzung stimmt nicht mit dem konfigurierten Projekt ueberein.'
+}
+if($m.GetAttribute('state') -cne 'open'){throw ('Die gebundene Brueckensitzung ist geschlossen (state='+$m.GetAttribute('state')+'). Starte das Makro neu und verwende die neue Sitzungs-ID; nichts versandt.')}
+if($expectedType -ceq 'DesktopCloud' -and !$anyCloudWrites -and $Operation -notin @('status','list','get-field','snapshot','describe-type','find-members','inspect-object','list-categories-tree','list-knowledge-items','list-organizer','list-project-entities','get-citation-style','find-citavi-duplicates','lookup-identifier','export-ris','list-attachments','export-attachment','pdf-extract-text','pdf-search-text')){throw 'Cloud-Prototyp ist ReadOnly; kein Schreibauftrag versandt.'}
+if($expectedType -ceq 'DesktopCloud' -and $Operation -ceq 'import-record' -and (!$anyCloudWrites -or ($cloudWritesEnabled -and !([string]$m.projectName).StartsWith('CitaviBridgeTest-',[StringComparison]::Ordinal)))){throw 'CLOUD_IMPORT_BLOCKED: Import nur im expliziten Cloud-Schreibmodus; nichts versandt.'}
+if($Operation -in @('describe-type','find-members','inspect-object','list-categories-tree','list-knowledge-items','list-organizer','list-project-entities','get-citation-style','find-citavi-duplicates','lookup-identifier','export-ris','list-attachments','export-attachment','pdf-extract-text','pdf-search-text') -and $m.GetAttribute('extendedReadProtocol') -cne '1'){throw 'Erweitertes Leseprotokoll fehlt; neue Bruecke (10.1+) erforderlich, nichts versandt.'}
+if($Operation -in @('create-knowledge-item','update-knowledge-item','add-pdf-highlight','undo-knowledge') -and $m.GetAttribute('knowledgeProtocol') -cne '1'){throw 'Wissens-/PDF-Protokoll fehlt; neue Bruecke (10.1+) erforderlich, nichts versandt.'}
+if($Operation -in @('reorder-categories','reorder-organizer','add-subheading','set-citation-style','assign-groups','assign-keywords','add-reference-link','add-task','update-task','add-saved-search','undo-organize') -and $m.GetAttribute('organizeProtocol') -cne '1'){throw 'Organisations-/Stilprotokoll fehlt; neue Bruecke (10.1+) erforderlich, nichts versandt.'}
+if($Operation -in @('prepare-person-plan','rename-person','replace-reference-persons','merge-persons','undo-persons') -and $m.GetAttribute('peopleProtocol') -cne '1'){throw 'Personenprotokoll fehlt; neue Testbruecke erforderlich, nichts versandt.'}
+if($Operation -in @('prepare-relation-plan','merge-periodicals','set-reference-periodical','set-parent-reference','convert-commentary','undo-relations') -and $m.GetAttribute('relationsProtocol') -cne '1'){throw 'Beziehungsprotokoll fehlt; neue Bruecke erforderlich, nichts versandt.'}
+if($Operation -in @('prepare-write-plan','apply-write-plan','compare-write-state','rebaseline-write-state') -and $m.GetAttribute('planProtocol') -cne '1'){throw 'Planprotokoll fehlt; neue Testbruecke erforderlich, nichts versandt.'}
+$directBlockedOps=@('apply-batch','undo','import-record','create-category-paths','assign-categories','rename-categories','rename-person','replace-reference-persons','merge-persons','undo-persons','merge-periodicals','set-reference-periodical','set-parent-reference','convert-commentary','undo-relations','create-knowledge-item','update-knowledge-item','add-pdf-highlight','undo-knowledge','reorder-categories','reorder-organizer','add-subheading','set-citation-style','assign-groups','assign-keywords','add-reference-link','add-task','update-task','add-saved-search','undo-organize')
+if($expectedType -ceq 'DesktopCloud' -and $cloudOriginalWritesEnabled){
+ if($m.GetAttribute('planProtocol') -cne '1' -or $m.GetAttribute('cloudMode') -cne 'CloudOriginalWrites'){throw 'Originalmodus erfordert laufendes Original-Makro mit planProtocol=1 und cloudMode=CloudOriginalWrites; nichts versandt.'}
+ if($Operation -in $directBlockedOps){throw 'Direktauftrag im Originalmodus gesperrt: erst plan, dann anwenden mit Hash und Archiv; nichts versandt.'}
+ if($Operation -ceq 'save' -and !$PlanSha256){throw 'Save braucht den abgeschlossenen PlanSha256; nichts versandt.'}
+}
+if($expectedType -ceq 'DesktopCloud' -and $cloudWritesEnabled){
+ if($AllowLegacyNonPlanTestProtocol){
+  if($m.HasAttribute('cloudMode') -and $m.GetAttribute('cloudMode') -cne 'CloudTestWrites'){throw 'Cloud-Testmodus (Legacy-Schalter) lehnt abweichendes Manifest-cloudMode ab; nichts versandt.'}
+ }else{
+  if($m.GetAttribute('planProtocol') -cne '1' -or $m.GetAttribute('cloudMode') -cne 'CloudTestWrites'){throw 'Cloud-Testmodus erfordert laufendes Test-Makro mit planProtocol=1 und cloudMode=CloudTestWrites; nichts versandt.'}
+  if($Operation -in $directBlockedOps){throw 'Direktauftrag im Cloud-Testmodus gesperrt: erst plan, dann anwenden mit Hash und Archiv; nichts versandt.'}
+  if($Operation -ceq 'save' -and !$PlanSha256){throw 'Save braucht den abgeschlossenen PlanSha256; nichts versandt.'}
+ }
+}
+# Serialize calls; there is no automatic switch to a different or newer session.
+$clientLock=[IO.FileStream]::new((Join-Path $session 'client.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+try {
+    $requestId=[guid]::NewGuid().ToString('N')
+    $attemptId=[guid]::NewGuid().ToString('N')
+    $requestPath=Join-Path $session ($requestId+'.request.xml')
+    $responsePath=Join-Path $session ($requestId+'.response.xml')
+    $duplicatePath=Join-Path $session ($attemptId+'.duplicate-result.xml')
+    foreach($suffix in '.claimed.xml','.response.xml','.journal.xml','.import.xml','.categories.xml','.snapshot.xml','.persons.xml','.person-plan.xml','.relations.xml','.relation-plan.xml','.write-plan.xml','.archive-evidence.xml','.knowledge.xml','.organize.xml','.export.ris'){
+        if(Test-Path -LiteralPath (Join-Path $session ($requestId+$suffix))){throw 'Neue Auftrags-ID kollidiert mit vorhandenen Nachweisen; nichts versandt.'}
+    }
+    $doc=New-Object Xml.XmlDocument;$doc.PreserveWhitespace=$true;$doc.XmlResolver=$null;$doc.LoadXml('<command/>')
+    function ImportExactElement([Xml.XmlDocument]$targetDoc,[Xml.XmlElement]$sourceElement,[string]$errorMessage){$copy=$targetDoc.ImportNode($sourceElement,$true);$originalElements=$sourceElement.SelectNodes('descendant-or-self::*');$copiedElements=$copy.SelectNodes('descendant-or-self::*');for($i=0;$i -lt $originalElements.Count;$i++){if(!$originalElements[$i].IsEmpty -and $copiedElements[$i].IsEmpty){$copiedElements[$i].IsEmpty=$false}};if($copy.OuterXml -cne $sourceElement.OuterXml){throw $errorMessage};return $copy}
+    $c=$doc.DocumentElement
+    foreach($pair in @(@('operation',$Operation),@('session',$SessionToken),@('projectKey',$ProjectKey),
+        @('projectName',{{PROJECT_NAME_PS}}),@('projectType',$expectedType),@('projectPath',$expectedPath),
+        @('requestId',$requestId),@('attemptId',$attemptId),@('expiresUtc',[DateTime]::UtcNow.AddSeconds($TimeoutSeconds).ToString('o')),
+        @('id',$Id),@('field',$Field),@('undoRequestId',$UndoRequestId),@('offset',[string]$Offset),@('limit',[string]$Limit))){
+        $c.SetAttribute([string]$pair[0],[string]$pair[1])
+    }
+    foreach($optPair in @(@('locationId',$LocationId),@('kind',$Kind),@('query',$Query),@('typeName',$TypeName),@('identifier',$Identifier),@('identifierType',$IdentifierType),@('startPage',$StartPage),@('endPage',$EndPage),@('triggerCache',$TriggerCache),@('allowLinked',$AllowLinked))){if(![string]::IsNullOrEmpty([string]$optPair[1])){$c.SetAttribute([string]$optPair[0],[string]$optPair[1])}}
+    $planning=$Operation -ceq 'prepare-write-plan'
+    if($Operation -eq 'apply-batch' -or ($planning -and $TargetOperation -ceq 'apply-batch')) {
+        if(!$ChangesFile){throw 'ChangesFile fehlt.'}
+        $json=ReadStrictUtf8 $ChangesFile
+        AssertUniqueJsonMembers $json
+        $decoded=ConvertFrom-Json -InputObject $json
+        if($null -eq $decoded){throw 'Erwartet 1 bis 100 Feldobjekte.'}
+        $rows=@($decoded)
+        if($rows.Count -lt 1 -or $rows.Count -gt 100){throw 'Erwartet 1 bis 100 Feldaenderungen.'}
+        foreach($row in $rows){
+            if($row -isnot [pscustomobject]){throw 'Feldauftrag muss ein JSON-Objekt sein.'}
+            foreach($name in 'id','field','value'){
+                if(!($row.PSObject.Properties.Name -ccontains $name)){throw ('Feldauftrag unvollstaendig: '+$name)}
+                CheckScalar $row.$name $name
+            }
+            if($planning -and !($row.PSObject.Properties.Name -ccontains 'expected') -and !($row.PSObject.Properties.Name -ccontains 'expectedBase64Utf16')){$row|Add-Member NoteProperty expected ''}
+            $plain=$row.PSObject.Properties.Name -ccontains 'expected'
+            $encoded=$row.PSObject.Properties.Name -ccontains 'expectedBase64Utf16'
+            if($plain -eq $encoded){throw 'Genau expected oder expectedBase64Utf16 erforderlich.'}
+            if($plain -and $row.expected -isnot [string]){throw 'JSON-Eigenschaft muss ein String sein: expected'}
+            if($encoded){CheckEncodedOldValue $row.expectedBase64Utf16}
+            if(!$row.id -or !$row.field){throw 'Titel-ID und Feldname duerfen nicht leer sein.'}
+            $item=$doc.CreateElement('change');$item.SetAttribute('id',[string]$row.id);$item.SetAttribute('field',[string]$row.field)
+            if($planning -and $row.field -ceq 'CitationKey' -and !($row.PSObject.Properties.Name -ccontains 'expectedUpdateType')){$row|Add-Member NoteProperty expectedUpdateType 'Automatic'}
+            if($row.field -ceq 'CitationKey'){
+                if(!($row.PSObject.Properties.Name -ccontains 'expectedUpdateType') -or $row.expectedUpdateType -isnot [string] -or $row.expectedUpdateType -cnotin @('Automatic','Manual')){throw 'CitationKey erfordert expectedUpdateType Automatic oder Manual.'}
+                $item.SetAttribute('expectedUpdateType',$row.expectedUpdateType)
+            }elseif($row.PSObject.Properties.Name -ccontains 'expectedUpdateType'){throw 'expectedUpdateType ist nur fuer CitationKey erlaubt.'}
+            if($row.PSObject.Properties.Name -ccontains 'restoreUpdateType'){throw 'restoreUpdateType ist nur intern im Undo-Journal erlaubt.'}
+            $old=$doc.CreateElement('expected')
+            if($encoded){$old.SetAttribute('encoding','base64-utf16le');$old.InnerText=$row.expectedBase64Utf16}
+            else{
+                $strict=$true;try{CheckScalar $row.expected 'expected'}catch{$strict=$false}
+                if($strict){$old.InnerText=$row.expected}else{$old.SetAttribute('encoding','base64-utf16le');$old.InnerText=EncodeOldValue $row.expected}
+            }
+            [void]$item.AppendChild($old)
+            $new=$doc.CreateElement('value');$new.InnerText=$row.value;[void]$item.AppendChild($new)
+            [void]$c.AppendChild($item)
+        }
+    }
+    if($Operation -in @('prepare-person-plan','rename-person','replace-reference-persons','merge-persons') -or ($planning -and $TargetOperation -in @('rename-person','replace-reference-persons','merge-persons'))){
+        if(!$PersonCommandFile){throw 'PersonCommandFile fehlt.'}
+        $peopleDocument=New-Object Xml.XmlDocument;$peopleDocument.PreserveWhitespace=$true;$peopleDocument.XmlResolver=$null
+        $peopleSettings=New-Object Xml.XmlReaderSettings;$peopleSettings.DtdProcessing=[Xml.DtdProcessing]::Prohibit;$peopleSettings.XmlResolver=$null;$peopleSettings.MaxCharactersInDocument=67108864
+        $peopleReader=[Xml.XmlReader]::Create($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PersonCommandFile),$peopleSettings)
+        try{$peopleDocument.Load($peopleReader)}finally{$peopleReader.Dispose()}
+        $requiredRoot=if($Operation -ceq 'prepare-person-plan' -or $planning){'people'}else{'personPlan'}
+        if($peopleDocument.DocumentElement.get_Name() -cne $requiredRoot){throw 'Personenauftrag-Wurzelelement passt nicht zur Operation.'}
+        if($Operation -cne 'prepare-person-plan' -and !$planning){
+            if(!$PlanSha256){throw 'Expliziter PlanSha256 fehlt; nichts versandt.'}
+            $c.SetAttribute('planSha256',$PlanSha256)
+        }elseif($PlanSha256){throw 'Beim lesenden Planen keinen fremden Planhash angeben.'}
+        [void]$c.AppendChild((ImportExactElement $doc $peopleDocument.DocumentElement 'Personen-Nutzlast beim Einbetten veraendert; nichts versandt.'))
+    }
+    if($Operation -in @('prepare-relation-plan','merge-periodicals','set-reference-periodical','set-parent-reference','convert-commentary') -or ($planning -and $TargetOperation -in @('merge-periodicals','set-reference-periodical','set-parent-reference','convert-commentary'))){
+        if(!$RelationCommandFile){throw 'RelationCommandFile fehlt.'}
+        $relationDocument=New-Object Xml.XmlDocument;$relationDocument.PreserveWhitespace=$true;$relationDocument.XmlResolver=$null
+        $relationSettings=New-Object Xml.XmlReaderSettings;$relationSettings.DtdProcessing=[Xml.DtdProcessing]::Prohibit;$relationSettings.XmlResolver=$null;$relationSettings.MaxCharactersInDocument=67108864
+        $relationReader=[Xml.XmlReader]::Create($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RelationCommandFile),$relationSettings)
+        try{$relationDocument.Load($relationReader)}finally{$relationReader.Dispose()}
+        $requiredRoot=if($Operation -ceq 'prepare-relation-plan' -or $planning){'relations'}else{'relationPlan'}
+        if($relationDocument.DocumentElement.get_Name() -cne $requiredRoot){throw 'Beziehungsauftrag-Wurzelelement passt nicht zur Operation.'}
+        if($Operation -cne 'prepare-relation-plan' -and !$planning){
+            if(!$PlanSha256){throw 'Expliziter PlanSha256 fehlt; nichts versandt.'}
+            $c.SetAttribute('planSha256',$PlanSha256)
+        }elseif($PlanSha256){throw 'Beim lesenden Planen keinen fremden Planhash angeben.'}
+        [void]$c.AppendChild((ImportExactElement $doc $relationDocument.DocumentElement 'Beziehungs-Nutzlast beim Einbetten veraendert; nichts versandt.'))
+    }
+    if($Operation -in @('undo-persons','undo-relations','undo-knowledge','undo-organize')){
+        if(!$UndoRequestId){throw 'UndoRequestId des Journals fehlt.'}
+        if($OriginalSessionToken){$c.SetAttribute('originalSessionToken',$OriginalSessionToken)}
+    }elseif($OriginalSessionToken -and !$planning){throw 'OriginalSessionToken nur fuer geplante Ruecknahme vorgesehen.'}
+    $effOp=if($planning){$TargetOperation}else{$Operation}
+    if($effOp -in @('create-knowledge-item','update-knowledge-item','add-pdf-highlight')){
+        if(!$KnowledgeCommandFile){throw 'KnowledgeCommandFile fehlt.'}
+        $kDoc=New-Object Xml.XmlDocument;$kDoc.PreserveWhitespace=$true;$kDoc.XmlResolver=$null
+        $kSet=New-Object Xml.XmlReaderSettings;$kSet.DtdProcessing=[Xml.DtdProcessing]::Prohibit;$kSet.XmlResolver=$null;$kSet.MaxCharactersInDocument=67108864
+        $kRdr=[Xml.XmlReader]::Create($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($KnowledgeCommandFile),$kSet)
+        try{$kDoc.Load($kRdr)}finally{$kRdr.Dispose()}
+        $kExpected=switch($effOp){'create-knowledge-item'{'item'} 'update-knowledge-item'{'update'} 'add-pdf-highlight'{'highlight'}}
+        foreach($kChild in $kDoc.DocumentElement.ChildNodes){
+            if($kChild.NodeType -in @([Xml.XmlNodeType]::Whitespace,[Xml.XmlNodeType]::SignificantWhitespace,[Xml.XmlNodeType]::Comment)){continue}
+            if($kChild.get_Name() -cne $kExpected){throw 'Unerwartetes Element im Wissensauftrag.'}
+            [void]$c.AppendChild((ImportExactElement $doc $kChild 'Wissens-Nutzlast beim Einbetten veraendert; nichts versandt.'))
+        }
+    }
+    if($effOp -in @('reorder-categories','reorder-organizer','add-subheading','set-citation-style','assign-groups','assign-keywords','add-reference-link','add-task','update-task','add-saved-search')){
+        if(!$OrganizeCommandFile){throw 'OrganizeCommandFile fehlt.'}
+        $oDoc=New-Object Xml.XmlDocument;$oDoc.PreserveWhitespace=$true;$oDoc.XmlResolver=$null
+        $oSet=New-Object Xml.XmlReaderSettings;$oSet.DtdProcessing=[Xml.DtdProcessing]::Prohibit;$oSet.XmlResolver=$null;$oSet.MaxCharactersInDocument=67108864
+        $oRdr=[Xml.XmlReader]::Create($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OrganizeCommandFile),$oSet)
+        try{$oDoc.Load($oRdr)}finally{$oRdr.Dispose()}
+        $oExpected=switch($effOp){'reorder-categories'{'reorderCategories'} 'reorder-organizer'{'reorderOrganizer'} 'add-subheading'{'subheading'} 'set-citation-style'{'citationStyle'} 'assign-groups'{'assignment'} 'assign-keywords'{'assignment'} 'add-reference-link'{'link'} 'add-task'{'task'} 'update-task'{'task'} 'add-saved-search'{'savedSearch'}}
+        if($oDoc.DocumentElement.get_Name() -ceq $oExpected){
+            [void]$c.AppendChild((ImportExactElement $doc $oDoc.DocumentElement 'Organisations-Nutzlast beim Einbetten veraendert; nichts versandt.'))
+        }else{
+            foreach($oChild in $oDoc.DocumentElement.ChildNodes){
+                if($oChild.NodeType -in @([Xml.XmlNodeType]::Whitespace,[Xml.XmlNodeType]::SignificantWhitespace,[Xml.XmlNodeType]::Comment)){continue}
+                if($oChild.get_Name() -cne $oExpected){throw 'Unerwartetes Element im Organisationsauftrag.'}
+                [void]$c.AppendChild((ImportExactElement $doc $oChild 'Organisations-Nutzlast beim Einbetten veraendert; nichts versandt.'))
+            }
+        }
+    }
+    if($Operation -eq 'import-record' -or ($planning -and $TargetOperation -ceq 'import-record')) {
+        if(!$RecordFile){throw 'RecordFile fehlt.'}
+        $recordDoc=New-Object Xml.XmlDocument
+        $recordDoc.PreserveWhitespace=$true
+        $recordDoc.XmlResolver=$null
+        $settings=New-Object Xml.XmlReaderSettings
+        $settings.DtdProcessing=[Xml.DtdProcessing]::Prohibit
+        $settings.XmlResolver=$null
+        $settings.MaxCharactersInDocument=67108864
+        $reader=[Xml.XmlReader]::Create($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RecordFile),$settings)
+        try{$recordDoc.Load($reader)}finally{$reader.Dispose()}
+        if($recordDoc.DocumentElement.get_Name() -cne 'record'){throw 'Record-Wurzelelement erwartet.'}
+        [void]$c.AppendChild($doc.ImportNode($recordDoc.DocumentElement,$true))
+    }
+    if($Operation -in 'create-category-paths','assign-categories','rename-categories' -or ($planning -and $TargetOperation -in @('create-category-paths','assign-categories','rename-categories'))) {
+        if(!$CategoryCommandFile){throw 'CategoryCommandFile fehlt.'}
+        $categoryDoc=New-Object Xml.XmlDocument
+        $categoryDoc.PreserveWhitespace=$true
+        $categoryDoc.XmlResolver=$null
+        $settings=New-Object Xml.XmlReaderSettings
+        $settings.DtdProcessing=[Xml.DtdProcessing]::Prohibit
+        $settings.XmlResolver=$null
+        $settings.MaxCharactersInDocument=67108864
+        $reader=[Xml.XmlReader]::Create($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CategoryCommandFile),$settings)
+        try{$categoryDoc.Load($reader)}finally{$reader.Dispose()}
+        $expected=switch($(if($planning){$TargetOperation}else{$Operation})){'create-category-paths'{'path'} 'assign-categories'{'assignment'} 'rename-categories'{'rename'}}
+        foreach($child in $categoryDoc.DocumentElement.ChildNodes){
+            if($child.NodeType -in @([Xml.XmlNodeType]::Whitespace,[Xml.XmlNodeType]::SignificantWhitespace,[Xml.XmlNodeType]::Comment)){continue}
+            if($child.get_Name() -cne $expected){throw 'Unerwartetes Element im Kategorienauftrag.'}
+            [void]$c.AppendChild($doc.ImportNode($child,$true))
+        }
+    }
+    if($Operation -eq 'undo' -and !$UndoRequestId){throw 'UndoRequestId fehlt.'}
+    if($planning){
+        $proposal=$doc.CreateElement('proposal');$proposal.SetAttribute('operation',$TargetOperation)
+        if($TargetOperation -in @('undo','undo-persons','undo-relations','undo-knowledge','undo-organize')){if(!$UndoRequestId){throw 'UndoRequestId fehlt.'};$proposal.SetAttribute('undoRequestId',$UndoRequestId);if($OriginalSessionToken){$proposal.SetAttribute('originalSessionToken',$OriginalSessionToken)}}
+        foreach($node in @($c.ChildNodes)){$null=$c.RemoveChild($node);[void]$proposal.AppendChild($node)}
+        [void]$c.AppendChild($proposal)
+    }
+    if($Operation -ceq 'apply-write-plan'){
+        if(!$PlanFile -or !$PlanSha256 -or !$ArchiveEvidenceFile){throw 'PlanFile, PlanSha256 und ArchiveEvidenceFile erforderlich.'}
+        foreach($planPayloadInput in @(@{file=$PlanFile;tag='writePlan'},@{file=$ArchiveEvidenceFile;tag='archiveEvidence'})){
+            $xmlSettings=New-Object Xml.XmlReaderSettings;$xmlSettings.DtdProcessing=[Xml.DtdProcessing]::Prohibit;$xmlSettings.XmlResolver=$null;$xmlSettings.MaxCharactersInDocument=67108864
+            $xmlReader=[Xml.XmlReader]::Create($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($planPayloadInput.file),$xmlSettings)
+            try{$payload=New-Object Xml.XmlDocument;$payload.PreserveWhitespace=$true;$payload.XmlResolver=$null;$payload.Load($xmlReader)}finally{$xmlReader.Dispose()}
+            if($payload.DocumentElement.get_Name() -cne $planPayloadInput.tag){throw 'Unerwartete Plan-/Archivnutzlast.'}
+            if($planPayloadInput.tag -ceq 'archiveEvidence' -and $cloudOriginalWritesEnabled){VerifyOriginalArchiveEvidence $payload.DocumentElement}
+            $copy=$doc.ImportNode($payload.DocumentElement,$true)
+            $originalElements=$payload.DocumentElement.SelectNodes('descendant-or-self::*')
+            $copiedElements=$copy.SelectNodes('descendant-or-self::*')
+            for($i=0;$i -lt $originalElements.Count;$i++){
+                if(!$originalElements[$i].IsEmpty -and $copiedElements[$i].IsEmpty){$copiedElements[$i].IsEmpty=$false}
+            }
+            if($copy.OuterXml -cne $payload.DocumentElement.OuterXml){throw 'Plan-/Archivnutzlast beim Einbetten veraendert; nichts versandt.'}
+            [void]$c.AppendChild($copy)
+        }
+        $c.SetAttribute('planSha256',$PlanSha256)
+    }
+    if($Operation -ceq 'rebaseline-write-state'){
+        if(!$ArchiveEvidenceFile){throw 'ArchiveEvidenceFile fuer rebaseline-write-state erforderlich; nichts versandt.'}
+        $xmlSettings=New-Object Xml.XmlReaderSettings;$xmlSettings.DtdProcessing=[Xml.DtdProcessing]::Prohibit;$xmlSettings.XmlResolver=$null;$xmlSettings.MaxCharactersInDocument=67108864
+        $xmlReader=[Xml.XmlReader]::Create($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ArchiveEvidenceFile),$xmlSettings)
+        try{$payload=New-Object Xml.XmlDocument;$payload.PreserveWhitespace=$true;$payload.XmlResolver=$null;$payload.Load($xmlReader)}finally{$xmlReader.Dispose()}
+        if($payload.DocumentElement.get_Name() -cne 'archiveEvidence'){throw 'Unerwartete Archivnutzlast fuer rebaseline-write-state.'}
+        if($cloudOriginalWritesEnabled){VerifyOriginalArchiveEvidence $payload.DocumentElement}
+        [void]$c.AppendChild((ImportExactElement $doc $payload.DocumentElement 'Archivnutzlast beim Einbetten veraendert; nichts versandt.'))
+    }
+    if($Operation -ceq 'save'){
+        if($PlanSha256){$c.SetAttribute('planSha256',$PlanSha256)}
+        if($ArchiveEvidenceFile){
+            $xmlSettings=New-Object Xml.XmlReaderSettings;$xmlSettings.DtdProcessing=[Xml.DtdProcessing]::Prohibit;$xmlSettings.XmlResolver=$null;$xmlSettings.MaxCharactersInDocument=67108864
+            $xmlReader=[Xml.XmlReader]::Create($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ArchiveEvidenceFile),$xmlSettings)
+            try{$payload=New-Object Xml.XmlDocument;$payload.PreserveWhitespace=$true;$payload.XmlResolver=$null;$payload.Load($xmlReader)}finally{$xmlReader.Dispose()}
+            if($payload.DocumentElement.get_Name() -cne 'archiveEvidence'){throw 'Unerwartete Archivnutzlast fuer save.'}
+            if($cloudOriginalWritesEnabled){VerifyOriginalArchiveEvidence $payload.DocumentElement}
+            [void]$c.AppendChild((ImportExactElement $doc $payload.DocumentElement 'Archivnutzlast beim Einbetten veraendert; nichts versandt.'))
+        }
+    }
+    $writeSettings=New-Object Xml.XmlWriterSettings
+    $writeSettings.Encoding=[Text.UTF8Encoding]::new($false)
+    $writeSettings.Indent=$false
+    $writeSettings.NewLineHandling=[Xml.NewLineHandling]::Entitize
+    $writer=[Xml.XmlWriter]::Create(($requestPath+'.tmp'),$writeSettings)
+    try{$doc.Save($writer)}finally{$writer.Dispose()}
+    [IO.File]::Move($requestPath+'.tmp',$requestPath)
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    $reply=$null
+    while($null -eq $reply){
+        if(Test-Path -LiteralPath $duplicatePath){
+            $duplicate=[xml]([IO.File]::ReadAllText($duplicatePath));$r=$duplicate.DocumentElement
+            if($r.get_Name() -cne 'result' -or $r.requestId -cne $requestId -or $r.attemptId -cne $attemptId -or $r.session -cne $SessionToken -or $r.projectKey -cne $ProjectKey -or !(ProjectPathMatches ([string]$r.projectPath)) -or $r.outcome -cne 'not-executed-duplicate'){throw 'Duplikat-Antwortidentitaet ungueltig; Ergebnis separat pruefen.'}
+            $failure=[InvalidOperationException]::new("Nicht ausgefuehrt (Duplikat). Auftrag=$requestId; Versuch=$attemptId; Nachweis=$duplicatePath; fruehere Antwort und Journal bleiben unveraendert.")
+            $failure.Data['outcome']='not-executed-duplicate';$failure.Data['requestId']=$requestId;$failure.Data['attemptId']=$attemptId
+            throw $failure
+        }
+        if(Test-Path -LiteralPath $responsePath){
+            $candidateText=[IO.File]::ReadAllText($responsePath)
+            $candidate=[xml]$candidateText
+            if($candidate.DocumentElement.GetAttribute('attemptId') -ceq $attemptId){$reply=$candidate;$replyText=$candidateText;break}
+            # An old response belongs to an earlier attempt; wait for this attempt's
+            # explicit duplicate receipt instead of reporting the old success.
+        }
+        if($watch.Elapsed.TotalSeconds -gt $TimeoutSeconds){
+            $cancelled=$false
+            try{[IO.File]::Move($requestPath,$requestPath+'.cancelled');$cancelled=$true}catch{}
+            throw "Zeitlimit. Nicht wiederholen: Auftrag=$requestId; Sitzung=$SessionToken; vor Uebernahme abgebrochen=$cancelled. Antwort, Journal und echte Felder pruefen."
+        }
+        Start-Sleep -Milliseconds 150
+    }
+    $r=$reply.DocumentElement
+    if($r.get_Name() -cne 'result' -or $r.requestId -cne $requestId -or $r.session -cne $SessionToken -or $r.projectKey -cne $ProjectKey -or !(ProjectPathMatches ([string]$r.projectPath))){throw 'Antwortidentitaet ungueltig; Ergebnis separat pruefen.'}
+    if($r.ok -cne 'true'){
+        # An error may follow a partial mutation or a failed compensation. Never call it a rejection.
+        $journalCandidates=@('.journal.xml','.import.xml','.categories.xml','.persons.xml','.relations.xml','.knowledge.xml','.organize.xml' | ForEach-Object {Join-Path $session ($requestId+$_)})
+        $journals=@($journalCandidates | Where-Object {Test-Path -LiteralPath $_})
+        $message="Auftrag fehlgeschlagen; Aenderungszustand separat pruefen. Auftrag=$requestId; Sitzung=$SessionToken; Antwort=$responsePath; Journal=$($journals -join ', '); Fehler=$([string]$r.error)"
+        $failure=[InvalidOperationException]::new($message)
+        $failure.Data['requestId']=$requestId;$failure.Data['session']=$SessionToken
+        $failure.Data['responsePath']=$responsePath;$failure.Data['outcome']='failed-or-unknown'
+        throw $failure
+    }
+    # Return the original entitized XML, not OuterXml (which reintroduces literal CR).
+    $replyText
+} finally {$clientLock.Dispose()}

@@ -1,0 +1,5 @@
+{
+  "heading_styles": ["berschrift2", "berschrift3", "berschrift4"],
+  "numbering": "german-law-v1",
+  "allowed_direct_children": {"berschrift2": ["berschrift4"]}
+}

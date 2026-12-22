@@ -1,0 +1,57 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Xml;
+using System.Windows.Forms;
+using SwissAcademic.Citavi;
+using SwissAcademic.Citavi.Shell;
+
+// Read-only identification of the already open cloud project; no direct server access.
+public static class CitaviMacro {
+    const string ExpectedName={{PROJECT_NAME_LITERAL}};
+    const string EvidenceFile={{EVIDENCE_FILE_LITERAL}};
+    public static void Main() {
+        try {
+            var shell=Program.ActiveProjectShell;
+            var project=shell==null?null:shell.Project;
+            if(project==null||project.IsDisposed||project.ProjectType!=ProjectType.DesktopCloud||
+               !String.Equals(project.Name,ExpectedName,StringComparison.Ordinal))
+                throw new Exception("Nur das bereits geoeffnete Cloud-Projekt "+ExpectedName+" ist zugelassen.");
+            var configuration=project.DesktopProjectConfiguration;
+            var info=configuration==null?null:configuration.CloudProjectInfo;
+            if(info==null||!info.Success||!Regex.IsMatch(info.ConnectionIdentifier??"",@"\A[a-z][a-z0-9]{30,60}\z")||
+               !String.Equals(configuration.ConnectionIdentifier,info.ConnectionIdentifier,StringComparison.Ordinal))
+                throw new Exception("Cloud-ID fehlt, Initialisierung unvollstaendig oder Konfiguration widerspruechlich.");
+            string permission=configuration.Permissions==null?"Unavailable":configuration.Permissions.PermissionResolved.ToString();
+            if(permission!="Read"&&permission!="Write")throw new Exception("Kein bestaetigtes SDK-Leserecht.");
+            if(project.IsDirty||project.UnsavedChangesCount!=0||project.IsSaveFaulted)
+                throw new Exception("Projekt noch nicht sauber synchronisiert. Nichts speichern lassen; Synchronisierung in Citavi abwarten.");
+            int count=project.References.Count;
+            var d=new XmlDocument();d.LoadXml("<cloudIdentityInspection/>");var root=d.DocumentElement;
+            root.SetAttribute("utc",DateTime.UtcNow.ToString("o"));
+            root.SetAttribute("name",project.Name);root.SetAttribute("type",project.ProjectType.ToString());
+            root.SetAttribute("cloudId",info.ConnectionIdentifier);root.SetAttribute("projectKey",project.Key??"");
+            root.SetAttribute("references",count.ToString());root.SetAttribute("permission",permission);
+            root.SetAttribute("initialized",info.Success.ToString());root.SetAttribute("dirty","false");
+            root.SetAttribute("unsavedChangesCount","0");root.SetAttribute("saveFaulted","false");
+            root.SetAttribute("processId",System.Diagnostics.Process.GetCurrentProcess().Id.ToString());
+            root.SetAttribute("readOnlyInspection","true");root.SetAttribute("projectMutationAttempted","false");
+            root.SetAttribute("readScope","cloud-sdk-cache");root.SetAttribute("remoteVerified","false");
+            if(Program.ActiveProjectShell==null||!Object.ReferenceEquals(project,Program.ActiveProjectShell.Project)||
+               project.IsDisposed||project.IsDirty||project.UnsavedChangesCount!=0||project.IsSaveFaulted||project.References.Count!=count)
+                throw new Exception("Projektzustand wechselte waehrend der Pruefung; kein Identitaetsbeleg geschrieben.");
+            string temporary=EvidenceFile+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try {
+                using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.Read)) {
+                    using(var writer=XmlWriter.Create(stream,new XmlWriterSettings{Encoding=new UTF8Encoding(false,true),CloseOutput=false}))d.Save(writer);
+                    stream.Flush(true);
+                }
+                if(File.Exists(EvidenceFile))File.Replace(temporary,EvidenceFile,null);else File.Move(temporary,EvidenceFile);
+            } finally {if(File.Exists(temporary))File.Delete(temporary);}
+            MessageBox.Show("Projekt: "+project.Name+"\nCloud-ID: "+info.ConnectionIdentifier+"\nTitel: "+count+
+                "\nBerechtigung: "+permission+"\nNur gelesen; keine Projektaenderung oder Speicherung ausgeloest.\nBeleg: "+EvidenceFile,
+                "Cloud-Identitaet – nur lesend");
+        } catch(Exception error) {MessageBox.Show(error.Message,"Cloud-Identitaetspruefung gestoppt");}
+    }
+}

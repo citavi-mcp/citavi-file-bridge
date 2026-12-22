@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<record type="Book">
+  <field name="Title">Beispielbuch</field>
+  <field name="Year">2026</field>
+  <author last="Muster" first="Anna" />
+  <file source="C:\CitaviTests\runtime\imports\example.pdf" sha256="0000000000000000000000000000000000000000000000000000000000000000" notes="Beispiel: Pfad und Hash ersetzen" />
+</record>

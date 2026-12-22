@@ -1,0 +1,12 @@
+{
+    "version":  "10.1-rc15",
+    "scope":  "release-candidate-10.1",
+    "coreSha256": "0e48dd323e79190f9a64a8a2ef42d407fbfd666bdab5fed1303cb67c5848a126",
+    "uploadSha256":  "ab807cf2c7cd9ae3b216e9d80e1d6777900f4e26fb5fbd33b14d8733856a717d",
+    "peopleSha256":  "a9de2f256efd60ac2b51c08f912df9ed69c8a57f8c5687da1a726fba822d9238",
+    "relationSha256":  "6af71e3b4a181963d3239e214b8f0f2da3b8e3daadbd90eed2ded181c3c4a184",
+    "readInspectSha256":  "dd3d218bc7605114abee22d2fb8592bf9c88127302e1c083c745bf1f86f07849",
+    "knowledgePdfSha256":  "6f4b777e30be7b2044801df9f6a8785a08182b26a05562bacee5c18d1c1a0ff2",
+    "organizeStyleSha256":  "21025c25ae56c1ab809d0d2326c7ff7e52eadd355b74aabac290da43c6837511",
+    "plansSha256": "bdb842ad939c5a1fa9f2d65f3508c29b213ffde05d6098a846c0b5875a4cc58e"
+}

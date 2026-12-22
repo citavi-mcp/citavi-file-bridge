@@ -1,0 +1,40 @@
+# Nacharbeit des externen v9.1-Reviews – v9.2
+
+Stand: 7. November 2026. Die v9.1-Quellen und die datierten Live-Artefakte bleiben unverändert. v9.2 ist eine getrennte Weiterentwicklung; in dieser Nacharbeit wurde kein Live-Makro gestartet und kein Brückenauftrag an ein echtes Projekt gesendet. Nur der vorhandene Word-/Snapshot-Abgleich wurde erneut lesend ausgeführt.
+
+## Befunde, Reproduktion und Änderung
+
+| Befund | Vorher nachvollzogen | Änderung und Regression |
+| --- | --- | --- |
+| V91-01 | Vier Word-Repros zeigten die stille Zuordnung unter der vorherigen Zwischenüberschrift. | Effektive Gliederungsebene jeder offenen gewählten Überschrift merken. Ungewählte Überschriften schneiden alle betroffenen Zwischenebenen ab und blockieren die Freigabe. Direkte, geerbte und Absatzebenen sowie tiefere Gegenbeispiele geprüft. Claudes Word-Proben: vorher 4 Befunde/8 Gegenbeispiele, danach 0/12. |
+| V91-02 | Alle drei alten Cloud-Saves melden `saveTaskStatus=not-exposed`. Die damalige Aussage „einschließlich BackgroundTask“ war nicht belegt. | Tasks vor und nach `SaveAsync` erfassen, exponierte Tasks abwarten und Status prüfen. Antwort trennt `saveAsyncCompleted`, `sdkStateClean`, `saveTaskBeforeObserved`, `saveTaskAfterObserved`, Status und `saveEvidenceBasis`. Fehlende Tasks bleiben ausdrücklich nicht beobachtet. |
+| V91-03 | Fünf Anhangsproben wurden trotz unfertigem oder nachträglich fehlerhaftem Task als abgeschlossen journalisiert. | Positivliste `Completed`/`CompletedAndHold`; `none` nur beim ausdrücklich fehlenden Anhangstask. Finalen Anhangsstatus erneut prüfen. Exponierte Save-Tasks samt Fehlercode prüfen und journalisieren; nicht exponierte Save-Tasks ehrlich kennzeichnen. Claudes Proben: vorher 5 Befunde/2 Gegenbeispiele, danach 0/7. |
+| V91-04 | Doppeltes `value` und `expected` wurden still als jeweils letzter Wert versandt. | Vor `ConvertFrom-Json` JSON-Grammatik und eindeutige Mitgliedsnamen prüfen, einschließlich Unicode-Escapes, Groß-/Kleinschreibung und verschachtelter Objekte. Mehrdeutiges JSON wird vor Veröffentlichung eines Auftrags abgewiesen. |
+| V91-05 | Claudes CRLF-Probe verlor CR beim erneuten Parsen der Client-Ausgabe. | Den bereits validierten Original-Antworttext aus derselben Leseoperation zurückgeben; keine verlustbehaftete `OuterXml`-Reserialisierung und kein zweites ungeprüftes Dateilesen. CRLF und einzelnes CR bleiben erhalten. |
+| V91-06 | Fehlende Neuwertprüfung statisch bestätigt. Im isoliert wiederholten SDK-Repro wurde U+FFFD vom SDK normalisiert; der alte Sollwertvergleich erkannte das erst nach dem Setzen und nahm zurück. Eine dauerhaft beschädigte Endbezeichnung wurde dabei nicht reproduziert. | `ValidateValue(newName)` vor Journalanlage und jeder Mutation. Regression verlangt Ablehnung ohne Mutationsjournal und unveränderten Namen; verlässt sich nicht mehr auf SDK-Normalisierung/Rücknahme. |
+| V91-07 | Guard stand in `Set`, nachdem der Eintrag bereits als berührt erfasst war. | Guard vor Aufnahme in `touched`. Unberührte Einträge als `not-mutated` markieren; bei bereits identischem Originalwert keine erneute Schreibkompensation versuchen. Setter, die nach Teilmutation werfen, bleiben weiterhin rücknahmepflichtig. |
+| V91-08 | SDK-Callgraph und Claudes Stacktrace geprüft; keine alte unsichere Entitätsprobe ungeändert wiederholt. | Alle SDK-Entitätsfixtures verwenden `TestSdkIsolation.CreateProject`: volatile Engine, nachweislich noch nicht initialisierte Settings, expliziter In-Memory-Store, abgefangene Web-Store-Factory und synthetischer Benutzername. Getrennte Projekte teilen keine Einstellungen. Runner weisen direkte Projektkonstruktion außerhalb dieser Testfactory ab. Siehe die präzise Grenze unten. |
+| V91-09 | Vorbereitetes Makro hatte nur Azure-Suffixprüfung und keinen Prozessvergleich. Es war und ist nicht live ausgeführt. | Neue private v9.2-Fassung verlangt PID-Wechsel gegenüber der Schreibsitzung, kennzeichnet Metadaten als `sdk-cache` und bindet Host **und Containerpfad** an die öffentliche SDK-Container-URI. Reine Policytests decken fremde Accounts/Container, Scheme, Port, UserInfo und fehlenden Container ab. Async-Fristen kommen von `Within`/`Abort`; unwirksame Async-Timeoutbehauptungen entfernt. |
+| V91-10 | Zeitliche Dokumentationslücken, wiederholte Labels und fehlender Word-Nachweis im Paket bestätigt. | Aktuelle Dokumentation datiert; historische Aussagen eingeordnet. Eindeutige Assertionslabels. Python-Fixtures liegen außerhalb des Quellbaums; `-B` vermeidet Bytecodeartefakte. `scripts/check_word_plan.py` und die private Zusammenfassung werden gemeinsam paketiert. |
+
+## Testisolation: belastbare Aussage statt pauschalem Versprechen
+
+Die neue Factory ersetzt die Settings der **eigens erzeugten flüchtigen Engine vor dem ersten Entitätszugriff**. Ist die erwartete SDK-Testnaht nicht vorhanden oder sind Settings überraschend bereits geladen, stoppt sie. Die Engine bekommt einen expliziten `InMemorySettingsStore`; die Web-Store-Factory liefert ausschließlich `null`. Der reproduzierte GeneralSettings-/Kontaktschlüsselpfad greift dadurch nicht auf den angemeldeten Settings-Store zurück. Es werden weder Profilinhalte noch Kontotokens in die Testfixtures übernommen. Die Adapter verwenden private SDK-Felder nur im Testcode und werden nicht in das Makro kompiliert.
+
+Das ist keine Betriebssystem-Sandbox und kein vollständiger Netzwerk-/Dateizugriffsmitschnitt beliebiger SDK-Interna. Vollständige Netzwerknebenwirkungsfreiheit der früheren Läufe wurde nicht gemessen und wird nicht nachträglich behauptet. Die Ausgabe lautet jetzt präzise „keine Cloud-Projekt-API-Aufrufe; In-Memory-Settings“. Ein versuchter zusätzlicher CLR-Teilvertrauens-/Deny-Rahmen war mit den sicherheitskritischen SDK-/Reflection-Pfaden nicht kompatibel und wurde nicht übernommen; es wurden keine installierten Citavi- oder Windows-Sicherheitseinstellungen geändert.
+
+## Speichern: berichtigte Bedeutung
+
+`sdkSaveCompleted=true` bedeutet: `SaveAsync` lief ohne Fehler und der geprüfte SDK-Zustand war sauber. Die genaue Grundlage steht in `saveEvidenceBasis=save-async-and-clean-sdk-state`. Ein vor oder nach der Operation tatsächlich exponierter Task wird gesondert beobachtet und geprüft. `saveTaskObserved=false` mit `not-exposed` ist kein Task-Abschlussbeweis. Auch ein vor der Operation sichtbarer Task ist nicht automatisch als neuer, exklusiv diesem Auftrag zugehöriger Task bewiesen.
+
+Für die alten Live-Artefakte bleibt festzuhalten: Der Anhangstask hatte `CompletedAndHold`; die drei Save-Antworten exponierten keinen Speichertask. Neue v9.2-Felder sind noch nicht live erhoben. `remoteVerified=false` bleibt für die ausgeführten Cloud-Läufe korrekt.
+
+## Word-Abgleich
+
+Der lesende v9.2-Abgleich liefert dieselben Eingabehashes wie der externe Review, 1179 Zitierstellen, 399 Quellen, 69 Kategoriepfade und 553 Verbindungen, keine offenen Zitate und keine Planerbefunde. Genau ein Kategorien-Teilbaum und seine Verknüpfungen im **bereitgestellten Snapshot** stimmen vollständig überein. Beide Dateien blieben unverändert. Das ist keine Abfrage der aktuellen Citavi-Datenbank. Das wiederverwendbare Prüfskript gibt nur Hashes/Zählwerte aus; private Titel, IDs und ganze Projekt-XMLs werden nicht öffentlich paketiert.
+
+## Live-Grenzen und MCP
+
+Die tatsächlichen v9/v9.1-Live-Ergebnisse bleiben gültige historische Nachweise, aber keine Live-Prüfung des neuen v9.2-Codes. Cloud-Wiederöffnen, unabhängige Serverrücklese, Netz-/Rollen-/Parallel-/Abbruchfälle und erprobte Cloud-Wiederherstellung bleiben offen. Das normale Cloud-`import-record` bleibt gesperrt. Kein Originalmodus wurde hinzugefügt.
+
+Claudes MCP-Empfehlung wurde vollständig gelesen und als gestufter Arbeitsweg übernommen: zunächst ein lokaler, ausschließlich lesender Python-stdio-Adapter über das Dateiprotokoll; Originalschreiben erst nach Cloud-Testmatrix und erprobter Sicherung/Wiederherstellung. Einzelheiten: [WEG_ZUM_MCP.md](WEG_ZUM_MCP.md). Die Empfehlung ist keine Autorisierung für neue Originalzugriffe. In dieser Nacharbeit wurde noch kein MCP-Server installiert oder gestartet.

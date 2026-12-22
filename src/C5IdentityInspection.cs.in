@@ -1,0 +1,54 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Xml;
+using System.Windows.Forms;
+using SwissAcademic.Citavi;
+using SwissAcademic.Citavi.Shell;
+
+// Cached identity only. No SDK mutation, server access, project loader or save.
+public static class CitaviMacro {
+    public const string ExpectedName={{PROJECT_NAME_LITERAL}};
+    public const string EvidenceFile={{EVIDENCE_FILE_LITERAL}};
+    public sealed class Facts {
+        public string Name,Type,CloudId,ConfiguredCloudId,Key,Permission;
+        public int Count,Unsaved;
+        public bool Initialized,Dirty,SaveFaulted,FixtureReady;
+    }
+    public static void Validate(Facts f) {
+        if(f==null||!ExpectedName.StartsWith("CitaviBridgeTest-C5-",StringComparison.Ordinal)||f.Name!=ExpectedName||f.Type!="DesktopCloud")throw new Exception("Nur die exakt benannte C5-Cloud-Testkopie ist zugelassen; kein Original.");
+        if(!f.Initialized||!Regex.IsMatch(f.CloudId??"",@"\A[a-z][a-z0-9]{30,60}\z",RegexOptions.CultureInvariant)||f.ConfiguredCloudId!=f.CloudId||String.IsNullOrWhiteSpace(f.Key)||f.Key.Length>200)throw new Exception("Cloud-Identitaet unvollstaendig oder widerspruechlich.");
+        if(f.Permission!="Write"||f.Dirty||f.Unsaved!=0||f.SaveFaulted)throw new Exception("Bestaetigtes SDK-Schreibrecht und sauberer Cache erforderlich; nichts speichern lassen.");
+        if(f.Count<2||f.Count>2000||!f.FixtureReady)throw new Exception("Synthetische Testkopie mit Citavi Matrix 001/002 und erwarteten Autoren erforderlich; kein leeres Projekt.");
+    }
+    static Facts Read(Project p) {
+        if(p==null||p.IsDisposed||p.ProjectType!=ProjectType.DesktopCloud||p.Name!=ExpectedName)throw new Exception("Nur die bereits geoeffnete C5-Cloud-Testkopie ist zugelassen.");
+        var c=p.DesktopProjectConfiguration;var info=c==null?null:c.CloudProjectInfo;
+        bool fixture=true;
+        for(int i=1;i<=2;i++) {
+            string title="Citavi Matrix "+i.ToString("D3");var rows=p.References.Where(x=>x.Title==title&&x.ReferenceType==ReferenceType.Book).ToArray();
+            if(rows.Length!=1||rows[0].Authors.Count!=1||rows[0].Authors[0].FirstName!="Test"||rows[0].Authors[0].LastName!="Matrixperson"+i.ToString("D2"))fixture=false;
+        }
+        return new Facts {Name=p.Name,Type=p.ProjectType.ToString(),CloudId=info==null?null:info.ConnectionIdentifier,ConfiguredCloudId=c==null?null:c.ConnectionIdentifier,Key=p.Key,Permission=c==null||c.Permissions==null?null:c.Permissions.PermissionResolved.ToString(),Count=p.References.Count,Unsaved=p.UnsavedChangesCount,Initialized=info!=null&&info.Success,Dirty=p.IsDirty,SaveFaulted=p.IsSaveFaulted,FixtureReady=fixture};
+    }
+    public static bool Equal(Facts a,Facts b) {
+        return a.Name==b.Name&&a.Type==b.Type&&a.CloudId==b.CloudId&&a.ConfiguredCloudId==b.ConfiguredCloudId&&a.Key==b.Key&&a.Permission==b.Permission&&a.Count==b.Count&&a.Unsaved==b.Unsaved&&a.Initialized==b.Initialized&&a.Dirty==b.Dirty&&a.SaveFaulted==b.SaveFaulted&&a.FixtureReady==b.FixtureReady;
+    }
+    public static void Publish(Facts f,string path) {
+        Validate(f);var d=new XmlDocument();d.LoadXml("<c5Identity/>");var r=d.DocumentElement;
+        foreach(var pair in new[]{new[]{"name",f.Name},new[]{"type",f.Type},new[]{"cloudId",f.CloudId},new[]{"projectPath","cloud:"+f.CloudId},new[]{"projectKey",f.Key},new[]{"permission",f.Permission},new[]{"references",f.Count.ToString()},new[]{"observedUtc",DateTime.UtcNow.ToString("o")},new[]{"initialized","true"},new[]{"fixtureReady","true"},new[]{"dirty","false"},new[]{"unsavedChangesCount","0"},new[]{"saveFaulted","false"},new[]{"readOnlyInspection","true"},new[]{"projectMutationAttempted","false"},new[]{"readScope","cloud-sdk-cache"},new[]{"remoteVerified","false"}})r.SetAttribute(pair[0],pair[1]);
+        // A partial failed write is retained; no old or partial evidence is replaced.
+        using(var s=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.Read)) {using(var w=XmlWriter.Create(s,new XmlWriterSettings{Encoding=new UTF8Encoding(false,true),CloseOutput=false}))d.Save(w);s.Flush(true);}
+    }
+    public static void Main() {
+        try {
+            if(File.Exists(EvidenceFile))throw new Exception("C5-Identitaetsbeleg existiert bereits. Erhalten und auswerten; nicht ueberschreiben.");
+            var shell=Program.ActiveProjectShell;var p=shell==null?null:shell.Project;var before=Read(p);Validate(before);var after=Read(p);Validate(after);
+            if(Program.ActiveProjectShell==null||!Object.ReferenceEquals(p,Program.ActiveProjectShell.Project)||!Equal(before,after))throw new Exception("Projekt oder Cachezustand wechselte; kein Beleg geschrieben.");
+            Publish(after,EvidenceFile);
+            MessageBox.Show("Projekt: "+after.Name+"\nTitel: "+after.Count+"\nNur SDK-Cache gelesen. Keine Projektaenderung, Speicherung oder Schreibfreigabe.\nBeleg: "+EvidenceFile,"C5-Identitaet - nur lesend");
+        }catch(Exception e){MessageBox.Show(e.Message,"C5-Identitaetspruefung gestoppt");}
+    }
+}
