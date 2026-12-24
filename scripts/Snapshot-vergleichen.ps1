@@ -74,7 +74,7 @@ if($BeforeArchive){
  foreach($pair in @(@($oldArchive,$oldPaths),@($newArchive,$newPaths))){foreach($row in $pair[0].attachments){$marker='/Citavi Attachments/';$name='/'+$row.name;$offset=$name.IndexOf($marker,[StringComparison]::OrdinalIgnoreCase);if($offset -lt 0){throw 'Anhangspfad nicht eindeutig bestimmbar.'};$relative=$name.Substring($offset+$marker.Length);if(!$relative -or $pair[1].ContainsKey($relative)){throw 'Doppelter relativer Anhangspfad.'};$pair[1].Add($relative,($row.sha256+':'+$row.bytes))}}
  $pathsEqual=$oldPaths.Count -eq $newPaths.Count;foreach($key in $oldPaths.Keys){if(!$newPaths.ContainsKey($key) -or $newPaths[$key] -cne $oldPaths[$key]){$pathsEqual=$false}}
  $result.control.attachmentPathsAndBytesEqual=$pathsEqual
- $expected=$ExpectedAttachments -lt 0 -or ($oldArchive.attachmentCount -eq $ExpectedAttachments -and $newArchive.attachmentCount -eq $ExpectedAttachments)
+ $expected=if($ExpectedAttachments -lt 0){$null}else{($oldArchive.attachmentCount -eq $ExpectedAttachments -and $newArchive.attachmentCount -eq $ExpectedAttachments)}
  $result.control.expectedAttachmentCountMatched=$expected
  $result.data.archives=[pscustomobject]@{beforeSha256=$oldArchive.archiveSha256;afterSha256=$newArchive.archiveSha256;beforeAttachments=$oldArchive.attachmentCount;afterAttachments=$newArchive.attachmentCount;comparisonBasis='fresh ZIP CRC and SHA256; byte multiset plus relative attachment paths';databaseIntegrityVerified=$false;mappingLimit='Archive paths and bytes do not independently prove title-to-PDF association; verify each title and PDF in Citavi and Word.'}
 }

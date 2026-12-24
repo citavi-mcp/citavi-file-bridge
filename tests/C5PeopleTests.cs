@@ -10,7 +10,7 @@ class C5PeopleTests {
  static XmlDocument ReplaceMax(Project p,Reference reference,string role,int max,params Person[] people){var s=Spec("replace-reference-persons",max);s.SetAttribute("referenceId",reference.Id.ToString());s.SetAttribute("role",role);foreach(var person in people){var e=s.OwnerDocument.CreateElement("person");e.SetAttribute("id",person.Id.ToString());s.AppendChild(e);}return CitaviPeople.Prepare(p,s,"cloud:synthetic");}
  static XmlElement Command(XmlDocument plan){var d=new XmlDocument();d.LoadXml("<command/>");var c=d.DocumentElement;c.SetAttribute("operation",plan.DocumentElement.GetAttribute("operation"));c.SetAttribute("projectPath","cloud:synthetic");c.SetAttribute("requestId",Guid.NewGuid().ToString("N"));c.SetAttribute("planSha256",CitaviPeople.Hash(plan.DocumentElement));c.AppendChild(d.ImportNode(plan.DocumentElement,true));return c;}
  static string Apply(Project p,XmlDocument plan,Action<int> fault=null,Action guard=null){string file=Path.Combine(root,Guid.NewGuid().ToString("N")+".persons.xml");var c=Command(plan);CitaviPeople.Execute(p,c,c.OwnerDocument.CreateElement("result"),true,file,guard??delegate{},fault);return file;}
- static void Undo(Project p,string old){var d=new XmlDocument();d.LoadXml("<command operation='undo-persons' projectPath='cloud:synthetic'/>");d.DocumentElement.SetAttribute("requestId",Guid.NewGuid().ToString("N"));d.DocumentElement.SetAttribute("undoRequestId",CitaviMacro.LoadXml(old).DocumentElement.GetAttribute("requestId"));CitaviPeople.Undo(p,d.DocumentElement,d.CreateElement("result"),true,old,Path.Combine(root,Guid.NewGuid().ToString("N")+".persons.xml"),delegate{});}
+ static void Undo(Project p,string old,Action<int> fault=null){var d=new XmlDocument();d.LoadXml("<command operation='undo-persons' projectPath='cloud:synthetic'/>");d.DocumentElement.SetAttribute("requestId",Guid.NewGuid().ToString("N"));d.DocumentElement.SetAttribute("undoRequestId",CitaviMacro.LoadXml(old).DocumentElement.GetAttribute("requestId"));CitaviPeople.Undo(p,d.DocumentElement,d.CreateElement("result"),true,old,Path.Combine(root,Guid.NewGuid().ToString("N")+".persons.xml"),delegate{},fault);}
  static string Ids(System.Collections.Generic.IEnumerable<Person> list){return String.Join(",",list.Select(x=>x.Id.ToString()));}
  public static int Main(string[] args){AppDomain.CurrentDomain.AssemblyResolve+=delegate(object s,ResolveEventArgs e){string p=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,new AssemblyName(e.Name).Name+".dll");return File.Exists(p)?Assembly.LoadFrom(p):null;};try{return Test(args);}catch(Exception e){Console.WriteLine(e);return 1;}}
  static int Test(string[] args){root=Path.Combine(args[0],"cases");Directory.CreateDirectory(root);
@@ -132,6 +132,20 @@ class C5PeopleTests {
   Check(p.Persons.Count==personsBeforeDel-1&&!p.Persons.Any(x=>x.Id==orgDupGuid)&&Ids(refOrg.Authors)==realPerson.Id.ToString(),"v0.6.0 Org->Person merge-persons with deleteEmptySource=true migrates links and deletes empty source");
   Undo(p,delJournal);
   Check(p.Persons.Count==personsBeforeDel&&p.Persons.Any(x=>x.Id==orgDupGuid)&&Ids(refOrg.Authors)==orgDupGuid.ToString(),"v0.6.0 undo-persons recreates deleted source person with original Guid and restores links");
+  // N20: a failed undo removes the recreated person only while nothing else has been linked to it.
+  foreach(string linked in new[]{"nothing","title","series"}){
+   delSpec.SetAttribute("sourceId",orgDupGuid.ToString());var again=CitaviPeople.Prepare(p,delSpec,"cloud:synthetic");string againJournal=Apply(p,again);
+   var foreignTitle=p.References.Add(ReferenceType.Book);foreignTitle.Title="Foreign "+linked;var foreignSeries=p.SeriesTitles.Add("Foreign "+linked);string undoError="";
+   try{Undo(p,againJournal,delegate(int index){
+     var back=p.Persons.Single(x=>x.Id==orgDupGuid);if(linked=="title")foreignTitle.Editors.Add(back);if(linked=="series")foreignSeries.Editors.Add(back);throw new Exception("N20 injected");});
+   }catch(Exception e){undoError=e.Message;}
+   bool kept=p.Persons.Any(x=>x.Id==orgDupGuid);
+   Check(undoError.Contains("N20 injected")&&kept==(linked!="nothing")&&foreignTitle.Editors.Count==(linked=="title"?1:0)&&foreignSeries.Editors.Count==(linked=="series"?1:0),"N20 failed undo keeps a new link: "+linked+" "+undoError);
+   Check(undoError.Contains("bleibt im Projekt")==kept,"N20 the message names the remaining person: "+linked);
+   foreignTitle.Editors.Clear();foreignSeries.Editors.Clear();
+   if(kept)p.Persons.Remove(p.Persons.Single(x=>x.Id==orgDupGuid));
+   Undo(p,againJournal);Check(Ids(refOrg.Authors)==orgDupGuid.ToString(),"N20 undo works afterwards: "+linked);
+  }
   var orphan=p.Persons.Add("Orphan","Anna");
   orphan.Title="Dr.";orphan.MiddleName="Lee";orphan.Abbreviation="ALO";orphan.Notes="First & second";orphan.LastNameForSorting="OrphanSort";
   var orphanId=orphan.Id;var originalCreated=orphan.CreatedOn;var originalModified=orphan.ModifiedOn;

@@ -22,7 +22,8 @@ public static class V8LiveMatrixDiagnostics {
   foreach(var pair in new[]{new[]{"operation",operation},new[]{"requestId",rid},new[]{"session",token},new[]{"projectKey",key},new[]{"projectPath",path},new[]{"projectName",CitaviMacro.AllowedName},new[]{"projectType","DesktopSQLite"},new[]{"expiresUtc",System.DateTime.UtcNow.AddSeconds(90).ToString("o")},new[]{"id",id??""},new[]{"field",field??""},new[]{"undoRequestId",undo??""},new[]{"offset","0"},new[]{"limit","10"}})c.SetAttribute(pair[0],pair[1]);
   if(payload!=null)c.AppendChild(d.ImportNode(payload,true));
   string request=System.IO.Path.Combine(session,rid+".request.xml");CitaviMacro.AtomicSave(d,request);
-  await CitaviMacro.ProcessRequestAsync(project,request,session,token,key,path,true);
+  // No bridge window is open here. The guard above allows nothing but the disposable fixture, so the matrix answers itself.
+  await CitaviMacro.ProcessRequestAsync(project,request,session,token,key,path,true,null,null,null,null,null,new WriteApproval(delegate{return Task.FromResult(true);}));
   var result=CitaviMacro.LoadXml(System.IO.Path.Combine(session,rid+".response.xml")).DocumentElement;
   if(result.GetAttribute("ok")!="true")throw new System.Exception("Live dispatch "+operation+": "+result.InnerText);
   return result;

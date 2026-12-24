@@ -1,4 +1,9 @@
-﻿param([Parameter(Mandatory)][string]$TestDirectory)
+﻿param([Parameter(Mandatory)][string]$TestDirectory,
+ [ValidateRange(0,15)][int]$ShardIndex=0,[ValidateRange(1,16)][int]$ShardCount=1)
+if($ShardIndex -ge $ShardCount){throw 'ShardIndex must be smaller than ShardCount.'}
+# Every case belongs to exactly one shard. The cases share no state.
+$script:case=0
+function Mine([string[]]$Cases){foreach($c in $Cases){if($script:case++ % $ShardCount -eq $ShardIndex){$c}}}
 $ErrorActionPreference='Stop'
 if($PSVersionTable.PSEdition -ne 'Desktop'){throw 'Use Windows PowerShell5.1'}
 if(Test-Path -LiteralPath $TestDirectory){throw 'New isolated directory required'}
@@ -14,7 +19,7 @@ $phaseCode=& $module {
  foreach($name in @('NGuid','Utc','Read-G4SharedBytes','Read-G4Json','Read-G4Xml','Assert-G4Phase')){$text+='function '+$name+' {'+(Get-Command $name -CommandType Function).Definition+"}`n"}
  return $text
 }
-foreach($mode in @('valid','foreign-request','old-request','missing-phase','foreign-token','stale-go','expired-pre-go','cancel-no-trigger','controller-death-before-go','controller-death-with-go')){
+foreach($mode in (Mine @('valid','foreign-request','old-request','missing-phase','foreign-token','stale-go','expired-pre-go','cancel-no-trigger','controller-death-before-go','controller-death-with-go'))){
  $folder=Join-Path $TestDirectory $mode;[void][IO.Directory]::CreateDirectory($folder)
  $bridge=Join-Path $folder ('bridge-data\'+$session);[void][IO.Directory]::CreateDirectory($bridge)
  $modulePath=Join-Path $folder ('boundary-'+$mode+'.psm1')
@@ -57,7 +62,7 @@ foreach($mode in @('valid','foreign-request','old-request','missing-phase','fore
 }
 # Execute the full emitted watchdog with a pre-created, inert worker. This
 # proves cancellation/controller-death handling without launching an OS process.
-foreach($mode in @('cancel-prepared-worker','controller-death-prepared-worker')){
+foreach($mode in (Mine @('cancel-prepared-worker','controller-death-prepared-worker'))){
  $folder=Join-Path $TestDirectory $mode;[void][IO.Directory]::CreateDirectory($folder)
  $script:preparedWatch=@{Folder=$folder;Start=[DateTime]::UtcNow.AddMinutes(-1);Exited=$false;Refreshes=0;Kills=0;Enables=0;Mode=$mode}
  function Get-NetAdapter {[CmdletBinding()]param([switch]$IncludeHidden) [pscustomobject]@{Status='Up';InterfaceGuid=$guid}}
@@ -82,7 +87,7 @@ foreach($mode in @('cancel-prepared-worker','controller-death-prepared-worker'))
  Remove-Item Function:Get-NetAdapter,Function:Enable-NetAdapter,Function:Get-Process,Function:Start-Process
 }
 # Post-go: only an identity-bound worker finish can prove that no disable ran.
-foreach($mode in @('go-no-disable','go-missing-finish','go-foreign-finish','go-invoked')){
+foreach($mode in (Mine @('go-no-disable','go-missing-finish','go-foreign-finish','go-invoked'))){
  $folder=Join-Path $TestDirectory $mode;[void][IO.Directory]::CreateDirectory($folder)
  $script:goWatch=@{Folder=$folder;Start=[DateTime]::UtcNow.AddMinutes(-1);Exited=$false;Enables=0;Mode=$mode;Status='Up'}
  function Get-NetAdapter {[CmdletBinding()]param([switch]$IncludeHidden) [pscustomobject]@{Status=$script:goWatch.Status;InterfaceGuid=$guid}}
@@ -115,7 +120,7 @@ foreach($mode in @('go-no-disable','go-missing-finish','go-foreign-finish','go-i
  Remove-Item Function:Get-NetAdapter,Function:Enable-NetAdapter,Function:Get-Process,Function:Start-Process
 }
 # Observe SDK-pending after Disable before accepting a later ended buffer.
-foreach($mode in @('upload-ended','upload-status-string-true','upload-status-string-false','upload-status-null','upload-list-null','upload-list-object','upload-duplicate-foreign-reference','upload-foreign-reference','upload-no-post-pending','upload-response-before-disable','upload-no-response','upload-foreign-response','upload-foreign-buffer')){
+foreach($mode in (Mine @('upload-ended','upload-status-string-true','upload-status-string-false','upload-status-null','upload-list-null','upload-list-object','upload-duplicate-foreign-reference','upload-foreign-reference','upload-no-post-pending','upload-response-before-disable','upload-no-response','upload-foreign-response','upload-foreign-buffer'))){
  $folder=Join-Path $TestDirectory $mode;[void][IO.Directory]::CreateDirectory($folder)
  $bridge=Join-Path $folder ('bridge-data\'+$session);[void][IO.Directory]::CreateDirectory($bridge)
  $loc='10000000-0000-0000-0000-000000000002';$ref='10000000-0000-0000-0000-000000000003'
@@ -169,7 +174,7 @@ foreach($mode in @('upload-ended','upload-status-string-true','upload-status-str
 
 # Execute the emitted worker itself against real typed upload guards and a
 # synthetic SDK-observer producer. A fast ended upload has no post-Disable proof.
-foreach($mode in @('upload-worker-post-pending','upload-worker-ended-immediately')){
+foreach($mode in (Mine @('upload-worker-post-pending','upload-worker-ended-immediately'))){
  $folder=Join-Path $TestDirectory $mode;[void][IO.Directory]::CreateDirectory($folder)
  $bridge=Join-Path $folder ('bridge-data\'+$session);[void][IO.Directory]::CreateDirectory($bridge)
  $loc='10000000-0000-0000-0000-000000000002';$ref='10000000-0000-0000-0000-000000000003';$start=[DateTime]::UtcNow.AddMinutes(-1)

@@ -182,6 +182,14 @@ foreach($race in @('before-open','after-read')){
  Set-Item Function:Read-G4Xml -Value $script:actualClaimReadXml
 }
 
+# Two different own commands must stop the run; the same command seen twice prefers the claimed file.
+$fx=NewFixture;$frame=FixtureFrame;$request=OwnCommand $frame apply-batch $marker
+$claimedPath=Join-Path $frame.folder ($request+'.claimed.xml');$text=[IO.File]::ReadAllText($claimedPath)
+[IO.File]::WriteAllText((Join-Path $frame.folder ($request+'.request.xml')),$text)
+Check ((Find-G4OwnedCommand $frame $marker apply-batch).claimed) 'same command as request and claimed file is one command'
+$other='d'*32;[IO.File]::WriteAllText((Join-Path $frame.folder ($other+'.claimed.xml')),$text.Replace($request,$other))
+Throws {Find-G4OwnedCommand $frame $marker apply-batch} 'two different own commands stop the run'
+
 # Start at case 2 only with immutable reviewed case-1 provenance; no old request is sent.
 $fx=NewFixture;[IO.File]::Move((Join-Path $fx.runtime 'g4-cases\case-1\state.json'),(Join-Path $fx.runtime 'missing-case1.json'));Throws {Invoke-G4Session -Prepare -StartCase 3 -RuntimeDirectory $fx.runtime} 'start3 missing case1 facts rejected'
 $fx=NewFixture;AddPriorCase1 $fx;$prepared=Invoke-G4Session -Prepare -StartCase 3 -RuntimeDirectory $fx.runtime;$plan=Read-G4Json $prepared.plan

@@ -466,7 +466,13 @@ public static class CitaviWritePlans {
             throw new InvalidOperationException("Mehrdeutiges Skalarfeld im Export: "+tag);
         return nodes[0].InnerText;
     }
-    static void VerifyExportedField(XmlElement reference,XmlElement change,bool undo,XmlElement reply){
+    // Citavi 7 exports the complete SDK PageRange as an escaped XML fragment. A text change keeps the numbering type of the old value.
+    static string PlannedPageRange(XmlElement before,string text){
+        string old=before==null?"":ExportedScalar(before,"PageRange");
+        var range=old==""?(SwissAcademic.PageRange)"":SwissAcademic.PageRange.FromXml(old);
+        return (range.Update(text).ToXml()??"").Replace("\r\n","\n");
+    }
+    static void VerifyExportedField(XmlElement reference,XmlElement before,XmlElement change,bool undo,XmlElement reply){
         string field=change.GetAttribute("field");
         string expected=CitaviMacro.ReadScalar(change[undo?"before":"value"]);
         if(field=="CitationKey"||field=="ShortTitle"){
@@ -491,8 +497,7 @@ public static class CitaviWritePlans {
         string alias=field=="Doi"?"DOI":field=="Isbn"?"ISBN":null;
         string actual=ExportedScalar(reference,field,alias);
         if(field=="PageRange"&&(actual!=""||expected!="")){
-            // Citavi 7 exports the complete SDK PageRange as an escaped XML fragment.
-            expected=(((SwissAcademic.PageRange)expected).ToXml()??"").Replace("\r\n","\n");
+            expected=PlannedPageRange(before,expected);
             actual=actual.Replace("\r\n","\n");
         }
         if(!String.Equals(actual,expected,StringComparison.Ordinal))
@@ -748,7 +753,7 @@ public static class CitaviWritePlans {
         string root=CloudAttachmentUpload.LocalPath(runtimeRoot,"runtime root");
         string originalToken=command.GetAttribute("originalSessionToken"),undoId=command.GetAttribute("undoRequestId");Guid t,g;
         if(!Guid.TryParseExact(originalToken,"N",out t)||!Guid.TryParseExact(undoId,"N",out g))throw new InvalidOperationException("Ursprungssitzung/Journal-ID ungueltig.");
-        string suffix=op=="undo"?".journal.xml":op=="undo-persons"?".persons.xml":op=="undo-relations"?".relations.xml":op=="undo-knowledge"?".knowledge.xml":op=="undo-composite"?".composite.xml":".organize.xml";
+        string suffix=JournalSuffix(op);
         return CloudAttachmentUpload.LocalPath(Path.Combine(root,originalToken,undoId+suffix),"source journal");
     }
     public static XmlDocument Prepare(Project p,XmlElement proposal,string projectPath,string runtimeRoot,string token,XmlDocument snapshot,string preparationRequestId=null,CloudWriteSafety safety=null){
@@ -861,8 +866,9 @@ public static class CitaviWritePlans {
                     CitaviOrganizeStyle.ValidatePlanCommand(p,step,MaxCategoryActions(),MaxAffectedReferences(),true);
                 }
             }
+            CitaviRelations.RejectHiddenFieldSteps(p,steps);
         }else if(op=="undo"||op=="undo-persons"||op=="undo-relations"||op=="undo-knowledge"||op=="undo-organize"||op=="undo-composite"){
-            string suffix=op=="undo"?".journal.xml":op=="undo-persons"?".persons.xml":op=="undo-relations"?".relations.xml":op=="undo-knowledge"?".knowledge.xml":op=="undo-composite"?".composite.xml":".organize.xml";
+            string suffix=JournalSuffix(op);
             string file=Journal(runtimeRoot,proposal,suffix,token);
             string sourceSha;
             var journal=ReadAndParseBoundedXml(file,out sourceSha);
@@ -921,6 +927,7 @@ public static class CitaviWritePlans {
                 }else if(rf!="CitationKey"&&(row.HasAttribute("expectedUpdateType")||row.HasAttribute("restoreUpdateType")))throw new InvalidOperationException("Modusangabe nur fuer CitationKey oder ShortTitle erlaubt.");
             }
         }else if(new[]{"create-category-paths","assign-categories","rename-categories"}.Contains(op)){
+            CitaviChapterCategories.CheckShape(c);
             string tag=op=="create-category-paths"?"path":op=="assign-categories"?"assignment":"rename";var rows=c.SelectNodes(tag);int actions=op=="create-category-paths"?c.SelectNodes("path/segment").Count:op=="assign-categories"?c.SelectNodes("assignment/category").Count:rows.Count;
             if(op=="create-category-paths"&&!p.Categories.Any(x=>x.Name==CitaviChapterCategories.RootName))actions++;
             int maxCategories=MaxCategoryActions();if(rows.Count<1||actions<1||actions>maxCategories||rows.Count>maxCategories)throw new InvalidOperationException("Hoechstens "+maxCategories+" Kategorieaktionen je Plan.");
@@ -1065,7 +1072,8 @@ public static class CitaviWritePlans {
             }
             if(totalFieldChanges>maxFields)throw new InvalidOperationException("composite-plan ueberschreitet MaxFieldChanges ("+maxFields+").");
             if(totalCategoryActions>maxCats)throw new InvalidOperationException("composite-plan ueberschreitet MaxCategoryActions ("+maxCats+").");
-            if(totalAffectedRefs.Count+totalImportCount>maxAffected)throw new InvalidOperationException("composite-plan ueberschreitet MaxAffectedReferences. Anzahl "+(totalAffectedRefs.Count+totalImportCount)+", Grenze "+maxAffected+".");
+            // Apply checked this limit before the first change. In the changed project an imported title would also count as an affected one.
+            if(!appliedCheckpoint&&totalAffectedRefs.Count+totalImportCount>maxAffected)throw new InvalidOperationException("composite-plan ueberschreitet MaxAffectedReferences. Anzahl "+(totalAffectedRefs.Count+totalImportCount)+", Grenze "+maxAffected+".");
             children=new[]{"step"};
         }
         else if(op=="add-reference-link"){int cnt=c.SelectNodes("link").Count;if(cnt<1||cnt>maxAffected)throw new InvalidOperationException("add-reference-link ueberschreitet Obergrenze (1 bis "+maxAffected+").");children=new[]{"link"};}
@@ -1277,7 +1285,9 @@ public static class CitaviWritePlans {
         var liveRefs=ReferenceElements(liveSnap);
         XmlElement liveRef;
         if(!liveRefs.TryGetValue(cid,out liveRef))throw new InvalidOperationException("ALTWERTKONFLIKT: Zu entfernender importierter Titel fehlt: "+cid);
-        if(CanonicalXml(liveRef)!=CanonicalXml(snapEl["Reference"]))
+        // Citavi moves the modification stamp on its own when it saves or synchronizes. Only the content decides.
+        Func<XmlElement,string> content=delegate(XmlElement entity){var copy=SnapshotDocument(entity).DocumentElement;CloudWriteSafety.StripModificationFields(copy);return CanonicalXml(copy);};
+        if(content(liveRef)!=content(snapEl["Reference"]))
             throw new InvalidOperationException("ALTWERTKONFLIKT: Importierter Titel wurde nach dem Import veraendert (Felder/Notizen/Metadaten weichen ab): "+cid);
         var expectedRels=new Dictionary<string,string>(StringComparer.Ordinal);
         if(snapEl["relatedSections"]!=null){
@@ -1318,8 +1328,14 @@ public static class CitaviWritePlans {
             throw new InvalidOperationException("ALTWERTKONFLIKT: Standorte (Locations) des importierten Titels wurden nach dem Import veraendert: "+cid);
         foreach(var kv in expectedLocs){
             XmlElement lv;
-            if(!liveLocs.TryGetValue(kv.Key,out lv)||CanonicalXml(lv)!=CanonicalXml(kv.Value))
+            if(!liveLocs.TryGetValue(kv.Key,out lv)||content(lv)!=content(kv.Value))
                 throw new InvalidOperationException("ALTWERTKONFLIKT: Standort "+kv.Key+" des importierten Titels wurde nach dem Import veraendert: "+cid);
+        }
+        // Removing the title would also remove everything attached to it since the import, such as links, tasks and quotations.
+        foreach(XmlElement section in liveSnap.SelectNodes("*")){
+            if(section.Name=="References"||section.Name=="Locations"||RefRelationSections.Contains(section.Name))continue;
+            if(section.SelectSingleNode(".//text()[contains(.,'"+cid+"')]|.//@*[contains(.,'"+cid+"')]")!=null)
+                throw new InvalidOperationException("ALTWERTKONFLIKT: Importierter Titel ist seit dem Import mit weiteren Eintraegen verbunden ("+section.Name+"): "+cid);
         }
     }
     static void VerifyImportUndoFullSections(XmlElement jStep,XmlElement stepBefore,XmlElement stepAfter,string removedRefId){
@@ -1508,8 +1524,7 @@ public static class CitaviWritePlans {
                         throw new InvalidOperationException("Historisches Wissens-Ursprungsjournal hat fehlenden oder widerspruechlichen afterCoreStatementUpdateType (erwartet Manual): "+kv.Key);
                 }
                 if(ju["beforePageRange"]!=null){
-                    string pr=CitaviMacro.ReadScalar(ju["beforePageRange"]);
-                    string expPr=String.IsNullOrEmpty(pr)?"":(((SwissAcademic.PageRange)pr).ToXml()??"").Replace("\r\n","\n");
+                    string expPr=PlannedPageRange(origKi,CitaviMacro.ReadScalar(ju["beforePageRange"]));
                     if(ExportedScalar(origKi,"PageRange").Replace("\r\n","\n")!=expPr)
                         throw new InvalidOperationException("Historisches Wissens-Ursprungsjournal beforePageRange weicht vom Vorwaerts-Snapshot ab: "+kv.Key);
                 }
@@ -2236,7 +2251,8 @@ public static class CitaviWritePlans {
         // PLUS any extra planned Reference columns for apply-batch/undo, so an archive stale from an earlier saved plan is ALWAYS rejected!
         XmlElement planCmd=plan==null?null:plan["command"];
         string planOp=planCmd==null?"":planCmd.GetAttribute("operation");
-        string[] globalRefFields={"Title","Subtitle","Year","Date","Edition","Volume","Number","PlaceOfPublication","PageCount","PageRange","OnlineAddress","Doi","Isbn","TitleSupplement","AccessDate","CitationKey"};
+        string[] globalRefFields={"Title","Subtitle","Year","Date","Edition","Volume","Number","PlaceOfPublication","PageCount","PageRange","OnlineAddress","Doi","Isbn","TitleSupplement","AccessDate","CitationKey",
+            "ShortTitle","Abstract","Notes","TableOfContents","Evaluation","CustomField1","CustomField2","CustomField3","CustomField4","CustomField5","CustomField6","CustomField7","CustomField8","CustomField9"};
         var refFieldCheckCols=new Dictionary<string,int>(StringComparer.Ordinal);
         var refFieldChecks=new List<Tuple<string,string,string>>(); // (refId, xmlField, sqliteCol)
         if(expectedRefIds.Count>0){
@@ -2299,7 +2315,7 @@ public static class CitaviWritePlans {
                 string alias=MapReferenceFieldXmlAlias(gf);
                 string snapVal=ExportedScalar(kvRef.Value,gf,alias);
                 string dbVal=dbCols[scol];
-                if(gf=="PageRange"){snapVal=snapVal.Replace("\r\n","\n");dbVal=dbVal.Replace("\r\n","\n");}
+                snapVal=snapVal.Replace("\r\n","\n");dbVal=dbVal.Replace("\r\n","\n"); // The export may write other line ends than the database.
                 if(!String.Equals(dbVal,snapVal,StringComparison.Ordinal))
                     throw new InvalidOperationException("Archiv-Vorherwert fuer Reference."+gf+" weicht vom Snapshot ab fuer Titel "+kvRef.Key);
             }
@@ -2579,20 +2595,40 @@ public static class CitaviWritePlans {
             if(snapPersons.Count>0||tables.ContainsKey("Person")){
                 var pTbl=requireTable("Person");
                 int idCol=FindSqliteColumnIndex(pTbl.Item2,"ID");
-                int lnCol=FindSqliteColumnIndex(pTbl.Item2,"LastName");
-                int fnCol=FindSqliteColumnIndex(pTbl.Item2,"FirstName");
-                if(idCol<0||lnCol<0||fnCol<0)throw new InvalidOperationException("Archiv-Tabelle Person fehlen Pflichtspalten ID/LastName/FirstName.");
-                var dbPersons=new Dictionary<string,Tuple<string,string>>(StringComparer.Ordinal);
-                walkStrictTable("Person",pTbl.Item1,Math.Max(Math.Max(idCol,lnCol),fnCol)+1,delegate(object[] row){
-                    dbPersons[ParseSqliteGuid(row[idCol],"Person.ID")]=Tuple.Create(SqliteColStr(row,lnCol),SqliteColStr(row,fnCol));
+                string[] nameFields={"LastName","FirstName","MiddleName","Prefix","Suffix","Title","Abbreviation","LastNameForSorting","Notes","Sex"};
+                int[] nameCols=nameFields.Select(n=>FindSqliteColumnIndex(pTbl.Item2,n)).ToArray();
+                if(idCol<0||nameCols.Any(c=>c<0))throw new InvalidOperationException("Archiv-Tabelle Person fehlen Pflichtspalten ID/"+String.Join("/",nameFields)+".");
+                var dbPersons=new Dictionary<string,string[]>(StringComparer.Ordinal);
+                walkStrictTable("Person",pTbl.Item1,Math.Max(idCol,nameCols.Max())+1,delegate(object[] row){
+                    dbPersons[ParseSqliteGuid(row[idCol],"Person.ID")]=nameCols.Select((c,i)=>nameFields[i]=="Sex"?SqliteColStrictInt(row,c,"Person.Sex").ToString(System.Globalization.CultureInfo.InvariantCulture):SqliteColStr(row,c)).ToArray();
                 });
                 if(dbPersons.Count!=snapPersons.Count)
                     throw new InvalidOperationException("Archiv-Tabelle Person hat abweichende Anzahl ("+dbPersons.Count+" vs "+snapPersons.Count+").");
                 foreach(var kv in snapPersons){
-                    Tuple<string,string> dp;
-                    if(!dbPersons.TryGetValue(kv.Key,out dp)||!String.Equals(dp.Item1,ExportedScalar(kv.Value,"LastName"),StringComparison.Ordinal)||!String.Equals(dp.Item2,ExportedScalar(kv.Value,"FirstName"),StringComparison.Ordinal))
+                    string[] dp;
+                    if(!dbPersons.TryGetValue(kv.Key,out dp)||!dp.SequenceEqual(nameFields.Select(n=>ExportedScalar(kv.Value,n)),StringComparer.Ordinal))
                         throw new InvalidOperationException("Archiv-Person fehlt oder weicht vom Snapshot ab: "+kv.Key);
                 }
+            }
+        }
+        // Persons of a title, in their order.
+        foreach(var role in new[]{new[]{"ReferenceAuthor","ReferenceAuthors"},new[]{"ReferenceEditor","ReferenceEditors"},new[]{"ReferenceCollaborator","ReferenceCollaborators"},new[]{"ReferenceOrganization","ReferenceOrganizations"},new[]{"ReferenceOthersInvolved","ReferenceOthersInvolved"},new[]{"ReferenceTranslator","ReferenceTranslators"}}){
+            var snapRole=ParseOnetoNByLeft(expectedSnapshot,role[1]);
+            if(snapRole.Count==0&&!tables.ContainsKey(role[0]))continue;
+            var roleTbl=requireTable(role[0]);
+            int rCol=FindSqliteColumnIndex(roleTbl.Item2,"ReferenceID"),pCol=FindSqliteColumnIndex(roleTbl.Item2,"PersonID"),iCol=FindSqliteColumnIndex(roleTbl.Item2,"Index");
+            if(rCol<0||pCol<0||iCol<0)throw new InvalidOperationException("Archiv-Verknuepfungstabelle "+role[0]+" fehlen Pflichtspalten ReferenceID/PersonID/Index.");
+            var dbRole=new Dictionary<string,List<KeyValuePair<long,string>>>(StringComparer.Ordinal);
+            walkStrictTable(role[0],roleTbl.Item1,Math.Max(Math.Max(rCol,pCol),iCol)+1,delegate(object[] row){
+                string rid=ParseSqliteGuid(row[rCol],role[0]+".ReferenceID");
+                if(!dbRole.ContainsKey(rid))dbRole[rid]=new List<KeyValuePair<long,string>>();
+                dbRole[rid].Add(new KeyValuePair<long,string>(SqliteColStrictInt(row,iCol,role[0]+".Index"),ParseSqliteGuid(row[pCol],role[0]+".PersonID")));
+            });
+            if(dbRole.Count!=snapRole.Count)throw new InvalidOperationException("Archiv-Verknuepfungstabelle "+role[0]+" hat abweichende Anzahl ("+dbRole.Count+" vs "+snapRole.Count+").");
+            foreach(var kv in snapRole){
+                List<KeyValuePair<long,string>> links;
+                if(!dbRole.TryGetValue(kv.Key,out links)||!links.OrderBy(l=>l.Key).Select(l=>l.Value).SequenceEqual(kv.Value,StringComparer.Ordinal))
+                    throw new InvalidOperationException("Archiv-Personen in "+role[0]+" weichen vom Snapshot ab fuer "+kv.Key);
             }
         }
         verifyGlobalJoin("ReferenceCategory","ReferenceID","CategoryID","ReferenceCategories");
@@ -3592,6 +3628,9 @@ public static class CitaviWritePlans {
                 var el=aTasks[rNodes[i].GetAttribute("id")];
                 if(ExportedScalar(el,"Name")!=tNodes[i].GetAttribute("name").Trim())
                     throw new InvalidOperationException("Exportierter Aufgabenname weicht vom Planziel ab.");
+                string due=tNodes[i].GetAttribute("dueDate");
+                if(ExportedScalar(el,"DueDate")!=(String.IsNullOrWhiteSpace(due)?"":CitaviOrganizeStyle.ParseStrictDueDate(due).ToString("s",System.Globalization.CultureInfo.InvariantCulture)))
+                    throw new InvalidOperationException("Exportierte Faelligkeit der Aufgabe weicht vom Planziel ab.");
                 string rid=tNodes[i].GetAttribute("referenceId");
                 if(!String.IsNullOrEmpty(rid)&&ExportedScalar(el,"ReferenceID")!=rid)
                     throw new InvalidOperationException("Exportierte ReferenceID der Aufgabe weicht vom Planziel ab.");
@@ -3777,7 +3816,7 @@ public static class CitaviWritePlans {
                 AddEditableFieldXmlTags(set,field,bRefEl);
                 XmlElement exported;
                 if(!afterRefs.TryGetValue(rid,out exported))throw new InvalidOperationException("Geplanter Titel fehlt im Nachherstand: "+rid);
-                VerifyExportedField(exported,ch,op=="undo",reply);
+                VerifyExportedField(exported,bRefEl,ch,op=="undo",reply);
                 if(IsInheritedField(field)&&ExportedScalar(bRefEl,field)!=ExportedScalar(exported,field))
                     changedParents.Add(rid);
                 if(field=="Title"&&!refsWithExplicitShort.Contains(rid)&&IsAutomaticKeyMode(bRefEl,"ShortTitleUpdateType")){
@@ -4121,6 +4160,15 @@ public static class CitaviWritePlans {
                     if(!aSers.TryGetValue(createdSerId,out newSerEl)||NormalizeImportName(ExportedScalar(newSerEl,"Name"))!=NormalizeImportName(rPlan.GetAttribute("createSeriesTitleName")))
                         throw new InvalidOperationException("Neu erzeugte Schriftenreihe weicht vom Relationsplan ab.");
                 }
+                string removedSerId=op=="undo-relations"&&reply!=null?reply.GetAttribute("removedSeriesTitleId"):"";
+                if(removedSerId!=""){
+                    // Only the series that the reversed step created may disappear, everything else in the section stays identical.
+                    if(!rPlan.HasAttribute("createSeriesTitleName")||removedSerId!=((XmlElement)rPlan.ParentNode).GetAttribute("createdSeriesTitleId"))
+                        throw new InvalidOperationException("Entfernte Schriftenreihe stammt nicht aus dem Ursprungsjournal: "+removedSerId);
+                    allowedSections.Add("SeriesTitles");
+                    var removedSers=VerifyAddOnlyEntities(afterSnapshot,beforeSnapshot,"SeriesTitles","SeriesTitle",new HashSet<string>(StringComparer.Ordinal){removedSerId},null,"SeriesTitles");
+                    if(!removedSers.Contains(removedSerId))throw new InvalidOperationException("Schriftenreihe ist im Nachherstand noch vorhanden: "+removedSerId);
+                }
                 foreach(XmlElement r in rTargetState.SelectNodes("references/reference")){
                     string rid=r.GetAttribute("id");
                     string expectedSerId=createdNew?createdSerId:r.GetAttribute("seriesTitleId");
@@ -4443,8 +4491,7 @@ public static class CitaviWritePlans {
                         if(!modeOk)throw new InvalidOperationException("Exportierter CoreStatementUpdateType nach "+op+" weicht ab: "+kv.Key);
                     }
                     if(targetPrEl!=null){
-                        string pr=CitaviMacro.ReadScalar(targetPrEl);
-                        string expPr=String.IsNullOrEmpty(pr)?"":(((SwissAcademic.PageRange)pr).ToXml()??"").Replace("\r\n","\n");
+                        string expPr=PlannedPageRange(kv.Value,CitaviMacro.ReadScalar(targetPrEl));
                         if(ExportedScalar(av,"PageRange").Replace("\r\n","\n")!=expPr)
                             throw new InvalidOperationException("Exportierte PageRange nach "+op+" weicht vom Ziel ab: "+kv.Key);
                     }
@@ -4742,8 +4789,7 @@ public static class CitaviWritePlans {
                        CitaviMacro.ReadScalar(ju["afterPageRange"])!=CitaviMacro.ReadScalar(pu["pageRange"])||
                        CitaviMacro.ReadScalar(ju["beforePageRange"])!=CitaviMacro.ReadScalar(pu["expectedPageRange"]))
                         throw new CompensationJournalMismatchException("PageRange im Wissens-Kompensationsjournal weicht vom Plan ab: "+kv.Key);
-                    string bPr=CitaviMacro.ReadScalar(ju["beforePageRange"]);
-                    string expPr=String.IsNullOrEmpty(bPr)?"":(((SwissAcademic.PageRange)bPr).ToXml()??"").Replace("\r\n","\n");
+                    string expPr=PlannedPageRange(origKi,CitaviMacro.ReadScalar(ju["beforePageRange"]));
                     if(ExportedScalar(origKi,"PageRange").Replace("\r\n","\n")!=expPr)
                         throw new CompensationJournalMismatchException("PageRange-Vorwert im Wissens-Kompensationsjournal weicht vom Snapshot ab: "+kv.Key);
                 }
@@ -5171,6 +5217,13 @@ public static class CitaviWritePlans {
                 if(stepReply==null||stepReply.GetAttribute("ok")!="true"){
                     if(stepReply!=null&&stepReply.GetAttribute("ok")=="false"&&stepReply.GetAttribute("mutationAttempted")=="false"&&stepReply.GetAttribute("failurePhase")=="before-mutation")
                         {unconfirmedDispatch=false;stepStatus[i]="rejected";}
+                    else if(stepReply!=null&&stepReply.GetAttribute("ok")=="false"){
+                        // The step may have written. Only an unchanged project proves that it left nothing behind.
+                        try{
+                            guard();
+                            if(CanonicalWithoutModifiedMeta(stepCapture().DocumentElement)==CanonicalWithoutModifiedMeta(stepBefore.DocumentElement)){unconfirmedDispatch=false;stepStatus[i]="rejected";}
+                        }catch{ /* The outcome stays unconfirmed. */ }
+                    }
                     string errText=stepReply!=null&&stepReply["error"]!=null?stepReply["error"].InnerText:"Composite-Schritt fehlgeschlagen.";
                     throw new InvalidOperationException("Composite-Schritt "+i+" ("+sOp+") fehlgeschlagen: "+errText);
                 }
@@ -5446,10 +5499,13 @@ public static class CitaviWritePlans {
             var touchedRefFieldsByLaterStep=new HashSet<string>(StringComparer.Ordinal);
             var reverseShortTitles=new Dictionary<string,string>(StringComparer.Ordinal);
             var touchedRefPersonsByLaterStep=new HashSet<string>(StringComparer.Ordinal);
+            var laterChildDelta=new Dictionary<string,int>(StringComparer.Ordinal);
             var touchedPersonIdsByLaterStep=new HashSet<string>(StringComparer.Ordinal);
             var touchedSeriesEditorIdsByLaterStep=new HashSet<string>(StringComparer.Ordinal);
             var touchedRefRelsByLaterStep=new HashSet<string>(StringComparer.Ordinal);
             var touchedSeriesRefsByLaterStep=new HashSet<string>(StringComparer.Ordinal);
+            var laterTypeRefs=new HashSet<string>(StringComparer.Ordinal);
+            var laterTypeRoles=new HashSet<string>(StringComparer.Ordinal);
             var touchedRefTagsByLaterStep=new HashSet<string>(StringComparer.Ordinal);
             var touchedCatsByLaterStep=new HashSet<string>(StringComparer.Ordinal);
             for(int i=oldSteps.Length-1;i>=0;i--){
@@ -5516,7 +5572,7 @@ public static class CitaviWritePlans {
                     var stepRefs=subDoc.SelectNodes("after/state/references/reference").Cast<XmlElement>().Select(x=>x.GetAttribute("id")).ToArray();
                     var ignTitles=new HashSet<string>(stepRefs.Where(rid=>touchedRefFieldsByLaterStep.Contains(rid+"|Title")),StringComparer.Ordinal);
                     VerifyPersonShortTitles(p,orig,"after",reverseShortTitles);
-                    CitaviPeople.ValidateUndoPrecheck(p,subDoc,projectPath,sReqId,ignTitles,touchedSeriesRefsByLaterStep,touchedRefPersonsByLaterStep,touchedRefFullByLaterStep,touchedPersonIdsByLaterStep,touchedSeriesEditorIdsByLaterStep);
+                    CitaviPeople.ValidateUndoPrecheck(p,subDoc,projectPath,sReqId,ignTitles,touchedSeriesRefsByLaterStep,touchedRefPersonsByLaterStep,touchedRefFullByLaterStep,touchedPersonIdsByLaterStep,touchedSeriesEditorIdsByLaterStep,laterTypeRefs,laterTypeRoles);
                     foreach(string rid in stepRefs)touchedRefPersonsByLaterStep.Add(rid);
                     foreach(XmlElement pn in subDoc.SelectNodes("after/state/persons/person"))touchedPersonIdsByLaterStep.Add(pn.GetAttribute("id"));
                     if(sOp=="merge-persons"){
@@ -5549,12 +5605,14 @@ public static class CitaviWritePlans {
                                 if((rObj.Title??"")!=afterRef.GetAttribute("title"))
                                     throw new InvalidOperationException("ALTWERTKONFLIKT: Titeltext an Titel "+targetId+" wurde seit Relationsoperation veraendert.");
                             }
-                            if(afterRef.HasAttribute("referenceType")){
+                            // A later type change of the same plan has set type and parent. It checks them itself.
+                            bool laterTypeChange=touchedRefRelsByLaterStep.Contains(targetId+"|change-reference-type");
+                            if(afterRef.HasAttribute("referenceType")&&!laterTypeChange){
                                 string curRt=rObj.ReferenceType==null?"":rObj.ReferenceType.ReferenceTypeId.ToString();
                                 if(curRt!=afterRef.GetAttribute("referenceType"))
                                     throw new InvalidOperationException("ALTWERTKONFLIKT: Dokumenttyp an Titel "+targetId+" wurde seit Relationsoperation veraendert.");
                             }
-                            if(afterRef.HasAttribute("parentReferenceId")){
+                            if(afterRef.HasAttribute("parentReferenceId")&&!laterTypeChange){
                                 string curPar=rObj.ParentReference==null?"":rObj.ParentReference.Id.ToString();
                                 if(curPar!=afterRef.GetAttribute("parentReferenceId"))
                                     throw new InvalidOperationException("ALTWERTKONFLIKT: Elterntitel an Titel "+targetId+" wurde seit Relationsoperation veraendert.");
@@ -5577,12 +5635,32 @@ public static class CitaviWritePlans {
                                 }
                             }
                             if(afterRef.HasAttribute("childCount")){
-                                // Subtract verified contributions imported by later steps in this same composite (they will be removed before this step is undone).
-                                string liveChildCount=p.References.Count(x=>x.ParentReference!=null&&x.ParentReference.Id==rObj.Id&&!touchedRefFullByLaterStep.Contains(x.Id.ToString())).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                                // Subtract what later steps of this same composite changed (they are undone before this step): imported contributions and type changes.
+                                int laterChildren;laterChildDelta.TryGetValue(targetId,out laterChildren);
+                                string liveChildCount=(p.References.Count(x=>x.ParentReference!=null&&x.ParentReference.Id==rObj.Id&&!touchedRefFullByLaterStep.Contains(x.Id.ToString()))-laterChildren).ToString(System.Globalization.CultureInfo.InvariantCulture);
                                 if(liveChildCount!=afterRef.GetAttribute("childCount"))
                                     throw new InvalidOperationException("ALTWERTKONFLIKT: Anzahl der Beitraege (childCount) an Titel "+targetId+" wurde inzwischen geaendert.");
                             }
                         }
+                    }
+                    if(sOp=="change-reference-type")foreach(XmlElement r in subDoc.SelectNodes("after/state/references/reference")){
+                        string changedId=r.GetAttribute("id");
+                        var old=(XmlElement)subDoc.SelectSingleNode("before/state/references/reference[@id='"+changedId+"']");
+                        var live=touchedRefFullByLaterStep.Contains(changedId)?null:p.References.First(x=>x.Id.ToString()==changedId);
+                        foreach(string role in new[]{"Authors","Editors","Collaborators"}){
+                            if(!r.HasAttribute(role))continue;
+                            if(live!=null&&!touchedRefPersonsByLaterStep.Contains(changedId)&&!laterTypeRoles.Contains(changedId+"|"+role)){
+                                var people=role=="Authors"?live.Authors:role=="Editors"?live.Editors:live.Collaborators;
+                                if(String.Join(",",people.Select(x=>x.Id.ToString()))!=r.GetAttribute(role))
+                                    throw new InvalidOperationException("ALTWERTKONFLIKT: Personenrolle "+role+" an Titel "+changedId+" wurde seit dem Typwechsel geaendert.");
+                            }
+                            if(old==null||old.GetAttribute(role)!=r.GetAttribute(role))laterTypeRoles.Add(changedId+"|"+role);
+                        }
+                        laterTypeRefs.Add(changedId);
+                    }
+                    if(sOp=="change-reference-type")foreach(string side in new[]{"before","after"})foreach(XmlElement r in subDoc.SelectNodes(side+"/state/references/reference[@parentReferenceId!='']")){
+                        string parentId=r.GetAttribute("parentReferenceId");int count;
+                        laterChildDelta.TryGetValue(parentId,out count);laterChildDelta[parentId]=count+(side=="after"?1:-1);
                     }
                     foreach(string rid in stepRefs){
                         touchedRefRelsByLaterStep.Add(rid+"|"+sOp);
@@ -5706,6 +5784,14 @@ public static class CitaviWritePlans {
                         VerifyCheckpointDiff(p,synthUndo,stepBefore.DocumentElement,stepAfter.DocumentElement,uReply,runtimeRoot,false,token);
                         VerifyPersonShortTitles(p,orig,"before");
                     }
+                    if(uReply!=null&&uReply.GetAttribute("remainingSeriesTitleId")!=""){
+                        string named=result.GetAttribute("remainingSeriesTitleIds");
+                        result.SetAttribute("remainingSeriesTitleIds",(named==""?"":named+",")+uReply.GetAttribute("remainingSeriesTitleId"));
+                    }
+                    if(uReply!=null&&uReply.GetAttribute("removedSeriesTitleId")!=""){
+                        string named=result.GetAttribute("removedSeriesTitleIds");
+                        result.SetAttribute("removedSeriesTitleIds",(named==""?"":named+",")+uReply.GetAttribute("removedSeriesTitleId"));
+                    }
                     jStep.SetAttribute("afterSnapshotHash",afterHash);
                     jStep.SetAttribute("stepDiffVerified","true");
                     jStep.SetAttribute("state","applied");
@@ -5717,6 +5803,12 @@ public static class CitaviWritePlans {
                 CitaviMacro.AtomicSave(jDoc,newJournalPath);
                 result.SetAttribute("journal",newJournalPath);
                 result.SetAttribute("stepsUndone",doneSteps.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                // Persons, publishers, periodicals and series the import created stay. They may be in use elsewhere, so name them.
+                var last=stepCapture().DocumentElement;
+                var remaining=oldSteps.SelectMany(x=>x.SelectNodes("importedSnapshot/createdEntities/entity").Cast<XmlElement>())
+                    .Where(x=>EntityElements(last,x.GetAttribute("section"),x.GetAttribute("section")=="SeriesTitles"?"SeriesTitle":x.GetAttribute("section").TrimEnd('s'),x.GetAttribute("section")).ContainsKey(x.GetAttribute("id")))
+                    .Select(x=>x.GetAttribute("section")+":"+x.GetAttribute("id")).ToArray();
+                if(remaining.Length!=0)result.SetAttribute("remainingImportedEntities",String.Join(",",remaining));
                 foreach(var jStep in doneSteps)result.AppendChild(result.OwnerDocument.ImportNode(jStep,true));
             }catch(Exception undoEx){
                 jRoot.SetAttribute("state","partial-failure");
@@ -5729,7 +5821,40 @@ public static class CitaviWritePlans {
             foreach(var fs in heldLeases){try{fs.Dispose();}catch{}}
         }
     }
-    public static async System.Threading.Tasks.Task Apply(Project p,XmlElement command,XmlElement result,CloudWriteSafety safety,bool writes,string projectPath,Func<XmlDocument> snapshot,Func<XmlElement,System.Threading.Tasks.Task<XmlElement>> native,Action guard,string sessionToken,string runtimeRoot=null,Func<string> lastSnapshotPath=null,Action onMutationAttempted=null){
+    static void ValidateBeforeApply(Project p,XmlElement plan,string runtimeRoot,string projectPath){
+        string op=plan["command"].GetAttribute("operation");
+        if(op=="import-record")CitaviPdfImport.ValidateBeforeMutation(p,plan["command"],CitaviMacro.ImportSourceRoot,runtimeRoot,projectPath);
+        else if(op=="composite-plan"){
+            foreach(XmlElement st in plan["command"].SelectNodes("step"))
+                if(st.GetAttribute("operation")=="import-record")CitaviPdfImport.ValidateBeforeMutation(p,st,null,runtimeRoot,projectPath);
+        }
+        else if(op=="remove-attachment"){Reference r;Location l;string uri;CitaviMacro.ValidateRemoveAttachment(p,plan["command"]["attachment"],out r,out l,out uri);}
+    }
+    internal const int MaxImportBatch=10;
+    // The order without its own number. Two orders with the same value do exactly the same.
+    static string OrderHash(XmlElement order){
+        var x=Doc("<order/>").DocumentElement;x.SetAttribute("operation",order.GetAttribute("operation"));
+        foreach(XmlElement e in order.SelectNodes("*"))x.AppendChild(CopyElement(x.OwnerDocument,e));
+        return Hash(x);
+    }
+    // Shows the plan that runs next and waits for the answer. An import from a batch that was already shown needs no second answer.
+    static async System.Threading.Tasks.Task<string> Confirm(Project p,XmlElement command,XmlElement plan,string hash,string projectPath,string runtimeRoot,CloudWriteSafety safety,WriteApproval approval){
+        int seconds=WriteApproval.Seconds(command);var order=plan["command"];
+        if(command.SelectNodes("importBatch").Count>1)throw new InvalidOperationException("Mehrdeutiger Importstapel.");
+        var following=command["importBatch"]==null?new XmlElement[0]:command["importBatch"].SelectNodes("*").Cast<XmlElement>().ToArray();
+        if(following.Length==0&&order.GetAttribute("operation")=="import-record"&&approval.Covers(OrderHash(order),safety.PlanId)){
+            approval.Applied(plan.GetAttribute("id"));return "batch";
+        }
+        if(following.Length>0){
+            if(order.GetAttribute("operation")!="import-record"||following.Length>=MaxImportBatch||following.Any(x=>x.Name!="proposal"||x.GetAttribute("operation")!="import-record"))
+                throw new InvalidOperationException("Ein Stapel besteht aus 2 bis "+MaxImportBatch+" Importen.");
+            foreach(var x in following)CitaviPdfImport.ValidateBeforeMutation(p,x,CitaviMacro.ImportSourceRoot,runtimeRoot,projectPath);
+        }
+        using(var view=ViewPlan(p,plan,hash,projectPath,runtimeRoot,following))await approval.Require(view,seconds);
+        approval.Start(following.Select(OrderHash));approval.Applied(plan.GetAttribute("id"));
+        return "user";
+    }
+    public static async System.Threading.Tasks.Task Apply(Project p,XmlElement command,XmlElement result,CloudWriteSafety safety,bool writes,string projectPath,Func<XmlDocument> snapshot,Func<XmlElement,System.Threading.Tasks.Task<XmlElement>> native,Action guard,string sessionToken,string runtimeRoot=null,Func<string> lastSnapshotPath=null,Action onMutationAttempted=null,WriteApproval approval=null){
         if(!writes||safety==null||guard==null||snapshot==null||native==null)throw new InvalidOperationException("Schreibfreigabe oder Sicherheitsbindung fehlt.");guard();
         if(command.SelectNodes("writePlan").Count!=1||command.SelectNodes("archiveEvidence").Count>1)throw new InvalidOperationException("Genau ein Plan und hoechstens ein Archivbeleg erforderlich.");var plan=command["writePlan"];string hash=command.GetAttribute("planSha256");ValidateCore(p,plan,projectPath,hash,runtimeRoot,false,safety);safety.RequirePreparedPlan(plan.GetAttribute("originSession"),plan.GetAttribute("preparationRequestId"),hash);safety.ScanReceipts();
         DateTime applyNow=UtcNow();
@@ -5749,19 +5874,26 @@ public static class CitaviWritePlans {
         using(SourceJournalLease(plan,runtimeRoot))
         using(useAnchorLease?ArchiveAnchorLease(applyProof,plan,applyNow,false):ArchiveLease(applyProof,plan,applyNow,runtimeRoot)){
             var current=snapshot();if(CloudWriteSafety.SnapshotHash(current.DocumentElement)!=CloudWriteSafety.SnapshotHash(SnapshotNode(plan)))throw new InvalidOperationException("Plan-Ausgangsstand ist veraltet; kein Auftrag versandt.");
+            string confirmation="";
+            if(approval!=null){
+                // Everything that can refuse the plan without a change runs before the question, so that nobody confirms a plan that cannot run.
+                if(!safety.InitialPlanBinding){safety.RequireMutation();if(!safety.StandsAtCheckpoint(current))safety.RequireSnapshot(current);}
+                safety.RequireUntried(plan.GetAttribute("id"));guard();ValidateBeforeApply(p,plan,runtimeRoot,projectPath);
+                confirmation=await Confirm(p,command,plan,hash,projectPath,runtimeRoot,safety,approval);
+                if(confirmation=="user"){
+                    // Time has passed. Permission, archive and project must still be the ones the answer was given for.
+                    guard();RequireArchiveFreshness(applyProof,UtcNow(),false);
+                    current=snapshot();if(CloudWriteSafety.SnapshotHash(current.DocumentElement)!=CloudWriteSafety.SnapshotHash(SnapshotNode(plan)))throw new InvalidOperationException("Das Projekt hat sich während der Bestätigung geändert. Nichts geändert; neuen Plan vorbereiten.");
+                }
+            }
             if(safety.InitialPlanBinding){var first=Comparison(p,projectPath,plan.GetAttribute("id"),SnapshotDocument(SnapshotNode(plan)));safety.BindPlan(first,Hash(first.DocumentElement));safety.Compare(current);}
             safety.RequireMutation();safety.RequireSnapshot(current);guard();
             // v0.6.9: Run side-effect-free pre-mutation validation BEFORE recording any mutation attempt!
-            string preOpName=plan["command"].GetAttribute("operation");
-            if(preOpName=="import-record")CitaviPdfImport.ValidateBeforeMutation(p,plan["command"],CitaviMacro.ImportSourceRoot,runtimeRoot,projectPath);
-            else if(preOpName=="composite-plan"){
-                foreach(XmlElement st in plan["command"].SelectNodes("step"))
-                    if(st.GetAttribute("operation")=="import-record")CitaviPdfImport.ValidateBeforeMutation(p,st,null,runtimeRoot,projectPath);
-            }
-            else if(preOpName=="remove-attachment"){Reference preRef;Location preLoc;string preUri;CitaviMacro.ValidateRemoveAttachment(p,plan["command"]["attachment"],out preRef,out preLoc,out preUri);}
+            ValidateBeforeApply(p,plan,runtimeRoot,projectPath);
             if(exactBeforeArchive)safety.RecordArchiveAnchor(applyProof,Hash(SnapshotNode(plan)));
             if(onMutationAttempted!=null)onMutationAttempted();
             string stored=safety.StoreAttempt(plan,applyProof,hash);result.SetAttribute("planJournal",stored);result.SetAttribute("planSha256",hash);
+            if(confirmation!="")result.SetAttribute("confirmation",confirmation);
             string opName=plan["command"].GetAttribute("operation");
             string nativeReqId=plan["command"].GetAttribute("requestId");
             bool nativeSucceeded=false;
@@ -5798,10 +5930,12 @@ public static class CitaviWritePlans {
                 // P1-1: Anchor finished native journal SHA-256 in independent CloudWriteSafety attempt record!
                 string jPath=NativeJournalPathForOp(runtimeRoot,sessionToken,opName,nativeReqId);
                 string jSha=String.IsNullOrEmpty(jPath)?"":CitaviPdfImport.Hash(jPath);
-                // P2-5: Propagate diffVerified="false" / highlightDiffVerified="false" to BOTH outer result and durable safety attempt!
+                // P2-5: Propagate diffVerified / highlightDiffVerified to BOTH outer result and durable safety attempt!
                 string diffVer="";
-                if(reply.GetAttribute("diffVerified")=="false"){diffVer="false";result.SetAttribute("diffVerified","false");}
-                if(reply.GetAttribute("highlightDiffVerified")=="false"){if(diffVer=="")diffVer="partial-highlight-unexported";result.SetAttribute("highlightDiffVerified","false");}
+                if(reply.GetAttribute("diffVerified")=="false")diffVer="false";
+                if(reply.GetAttribute("highlightDiffVerified")=="false"&&diffVer=="")diffVer="partial-highlight-unexported";
+                // Both values are always sent. A missing value means unknown, never confirmed.
+                foreach(string name in new[]{"diffVerified","highlightDiffVerified"})result.SetAttribute(name,reply.GetAttribute(name)=="false"?"false":"true");
                 var checkpoint=Comparison(p,projectPath,plan.GetAttribute("id"),after);
                 safety.CompleteAttempt(plan.GetAttribute("id"),hash,checkpoint,after,upload?expectedSaves:"",createdRefId,nativeReqId,jPath,jSha,diffVer);
                 if(String.IsNullOrEmpty(afterFile)&&!String.IsNullOrEmpty(runtimeRoot)&&!String.IsNullOrEmpty(sessionToken)){
@@ -5819,6 +5953,7 @@ public static class CitaviWritePlans {
             }
             if(opName=="composite-plan"&&reply.HasAttribute("createdPeriodicalIds"))result.SetAttribute("createdPeriodicalIds",reply.GetAttribute("createdPeriodicalIds"));
             if(opName=="create-periodical")result.SetAttribute("createdPeriodicalId",reply.GetAttribute("createdPeriodicalId"));
+            foreach(string name in new[]{"removedSeriesTitleId","removedSeriesTitleIds","remainingSeriesTitleId","remainingSeriesTitleIds","remainingImportedEntities"})if(reply.HasAttribute(name))result.SetAttribute(name,reply.GetAttribute(name));
             if(opName=="create-person")result.SetAttribute("createdPersonId",reply.GetAttribute("createdPersonId"));
             if(reply!=null&&reply.HasAttribute("seriesTitleId"))result.SetAttribute("seriesTitleId",reply.GetAttribute("seriesTitleId"));
                 if(reply!=null&&reply.HasAttribute("seriesCreated"))result.SetAttribute("seriesCreated",reply.GetAttribute("seriesCreated"));
@@ -6066,17 +6201,23 @@ public static class CitaviWritePlans {
         return anyMetadataDiff?"present-exact-once-metadata-diff":"present-exact-once";
     }
     public static void Rebaseline(Project p,XmlElement command,XmlElement result,CloudWriteSafety safety,bool writes,string projectPath,XmlDocument currentSnapshot,string runtimeRoot=null,Action onSafetyMutated=null){
+        // Without a question nothing is awaited, so the call has ended when it returns.
+        RebaselineAsync(p,command,result,safety,writes,projectPath,currentSnapshot,runtimeRoot,onSafetyMutated,null,null,null).GetAwaiter().GetResult();
+    }
+    static void RequireIdleUploads(Project p){
+        foreach(var r in p.References)foreach(var loc in r.Locations){
+            var t=loc.Address.GetAttachingTask();
+            if(t!=null&&(t.IsRunningOrPending||t.ErrorInfo!=null||!new[]{"none","Completed","CompletedAndHold"}.Contains(t.Status.ToString())))
+                throw new InvalidOperationException("Offener oder fehlgeschlagener Citavi-Upload-Task aktiv; Dauersperre darf nicht aufgehoben werden.");
+        }
+    }
+    internal static async System.Threading.Tasks.Task RebaselineAsync(Project p,XmlElement command,XmlElement result,CloudWriteSafety safety,bool writes,string projectPath,XmlDocument currentSnapshot,string runtimeRoot,Action onSafetyMutated,WriteApproval approval,Func<XmlDocument> snapshot,Action guard){
         if(!writes||safety==null)throw new InvalidOperationException("Schreibfreigabe oder Sicherheitsbindung fehlt.");
         if(command==null||command.SelectNodes("archiveEvidence").Count!=1)throw new InvalidOperationException("Genau ein gepruefter Archivbeleg fuer Neuabgleich erforderlich.");
         if(currentSnapshot==null||currentSnapshot.DocumentElement==null||currentSnapshot.DocumentElement.Name!="CitaviExchangeData")throw new InvalidOperationException("Gueltiger aktueller Snapshot fuer Neuabgleich erforderlich.");
         bool clearBlock=command.GetAttribute("clearPermanentSaveBlock")=="true";
-        if(clearBlock&&safety.PermanentSaveBlocked&&p.ProjectType==ProjectType.DesktopCloud){
-            foreach(var r in p.References)foreach(var loc in r.Locations){
-                var t=loc.Address.GetAttachingTask();
-                if(t!=null&&(t.IsRunningOrPending||t.ErrorInfo!=null||!new[]{"none","Completed","CompletedAndHold"}.Contains(t.Status.ToString())))
-                    throw new InvalidOperationException("Offener oder fehlgeschlagener Citavi-Upload-Task aktiv; Dauersperre darf nicht aufgehoben werden.");
-            }
-        }
+        bool clearing=clearBlock&&safety.PermanentSaveBlocked;
+        if(clearing&&p.ProjectType==ProjectType.DesktopCloud)RequireIdleUploads(p);
         var proof=command["archiveEvidence"];
         var synthPlan=Doc("<writePlan/>").DocumentElement;
         synthPlan.SetAttribute("projectKey",p.Key??"");
@@ -6085,8 +6226,22 @@ public static class CitaviWritePlans {
         using(ArchiveLeaseForSnapshot(proof,synthPlan,currentSnapshot.DocumentElement,UtcNow(),false)){
             string newPlanId=Guid.NewGuid().ToString("N");
             var comparison=Comparison(p,projectPath,newPlanId,currentSnapshot);
-            if(clearBlock&&safety.PermanentSaveBlocked){
-                string importStatus=VerifyBlockedImportStateInSnapshot(safety,currentSnapshot.DocumentElement);
+            string importStatus=clearing?VerifyBlockedImportStateInSnapshot(safety,currentSnapshot.DocumentElement):"";
+            if(approval!=null){
+                approval.End();XmlElement drift;
+                bool differs=safety.DiffersFromCheckpoint(currentSnapshot.DocumentElement,out drift);
+                if(differs||clearing){
+                    int seconds=WriteApproval.Seconds(command);
+                    using(var view=ViewRebaseline(p,differs,drift,clearing,projectPath))await approval.Require(view,seconds);
+                    // The answer belongs to the state that was shown.
+                    guard();RequireArchiveFreshness(proof,UtcNow(),false);
+                    if(clearing&&p.ProjectType==ProjectType.DesktopCloud)RequireIdleUploads(p);
+                    if(CloudWriteSafety.SnapshotHash(snapshot().DocumentElement)!=CloudWriteSafety.SnapshotHash(currentSnapshot.DocumentElement))
+                        throw new InvalidOperationException("Das Projekt hat sich während der Bestätigung geändert. Nichts geändert; Neuabgleich neu starten.");
+                    result.SetAttribute("confirmation","user");
+                }
+            }
+            if(clearing){
                 if(onSafetyMutated!=null)onSafetyMutated();
                 safety.ClearPermanentSaveBlockAndRebaseline(comparison,Hash(comparison.DocumentElement),runtimeRoot);
                 safety.RecordArchiveAnchor(proof,Hash(currentSnapshot.DocumentElement));
@@ -6103,5 +6258,504 @@ public static class CitaviWritePlans {
             result.SetAttribute("safetyPlanId",safety.PlanId);
             result.SetAttribute("remoteVerified","false");
         }
+    }
+
+    // ---- What the window shows before a change ----
+    static readonly Dictionary<string,string> OperationNames=Names(
+        "apply-batch|Felder ändern|create-person|Person anlegen|rename-person|Person umbenennen|replace-reference-persons|Personen eines Titels ersetzen|"+
+        "merge-persons|Personen zusammenführen|set-publishers|Verlage setzen|edit-periodicals|Zeitschriften bearbeiten|create-periodical|Zeitschrift anlegen|"+
+        "set-person-sex|Geschlecht von Personen setzen|merge-periodicals|Zeitschriften zusammenführen|set-reference-periodical|Zeitschrift zuordnen|"+
+        "set-reference-series|Reihe zuordnen|set-parent-reference|Übergeordneten Titel setzen|convert-commentary|In Gesetzeskommentar umwandeln|"+
+        "change-reference-type|Dokumenttyp ändern|create-knowledge-item|Wissenselement anlegen|update-knowledge-item|Wissenselement ändern|"+
+        "add-pdf-highlight|Stelle im PDF markieren|reorder-categories|Kategorien ordnen|reorder-organizer|Wissenselemente ordnen|add-subheading|Zwischentitel einfügen|"+
+        "set-citation-style|Zitationsstil wechseln|assign-groups|Gruppen zuordnen|assign-keywords|Schlagwörter zuordnen|assign-categories|Kategorien zuordnen|"+
+        "assign-categories-batch|Kategorien zuordnen|create-categories|Kategorien anlegen|create-category-paths|Kategorien anlegen|rename-categories|Kategorien umbenennen|"+
+        "add-reference-link|Titel verknüpfen|add-task|Aufgabe anlegen|update-task|Aufgabe ändern|add-saved-search|Suche speichern|import-record|Titel importieren|"+
+        "remove-attachment|Anhang löschen|composite-plan|Sammelplan|undo|Felder zurücksetzen|undo-persons|Personen zurücksetzen|undo-relations|Zuordnungen zurücksetzen|"+
+        "undo-knowledge|Wissenselemente zurücksetzen|undo-organize|Ordnung zurücksetzen|undo-composite|Sammelplan zurücknehmen");
+    static readonly Dictionary<string,string> LabelNames=Names(
+        "Title|Titel|Subtitle|Untertitel|ShortTitle|Kurztitel|PlaceOfPublication|Erscheinungsort|Year|Jahr|Date|Datum|Date2|Datum 2|Edition|Auflage|"+
+        "SpecificField1|Zusatzfeld 1|CustomField2|Freies Feld 2|PageRange|Seiten|PageCount|Seitenzahl|Volume|Band|Number|Nummer|OnlineAddress|Internetadresse|"+
+        "CitationKey|Citation-Key|TitleSupplement|Titelzusatz|Doi|DOI|Isbn|ISBN|AccessDate|Zugriffsdatum|Notes|Notizen|Abstract|Abstract|LanguageCode|Sprache|"+
+        "FirstName|Vorname|LastName|Nachname|MiddleName|Weitere Vornamen|Prefix|Namenszusatz|Suffix|Namenssuffix|Abbreviation|Kürzel|LastNameForSorting|Sortiername|"+
+        "IsOrganization|Organisation|Sex|Geschlecht|Protected|Geschützt|Authors|Autoren|Editors|Herausgeber|Collaborators|Mitarbeiter|Organizations|Institutionen|"+
+        "OthersInvolved|Weitere Beteiligte|Translators|Übersetzer|referenceType|Dokumenttyp|type|Dokumenttyp|periodicalId|Zeitschrift|parentReferenceId|Übergeordneter Titel|"+
+        "parentId|Übergeordneter Titel|seriesId|Reihe|seriesTitleId|Reihe|seriesTitleName|Reihe|name|Name|issn|ISSN|eissn|E-ISSN|StandardAbbreviation|Abkürzung|"+
+        "UserAbbreviation1|Eigene Abkürzung 1|UserAbbreviation2|Eigene Abkürzung 2|Pagination|Paginierung|publisherIds|Verlage|publisher|Verlag|periodical|Zeitschrift|series|Reihe|"+
+        "parent|Übergeordneter Titel|author|Autor|editor|Herausgeber|file|Datei|source|Datei|"+
+        "referenceId|Titel|categoryId|Kategorie|category|Kategorie|parentCategoryId|Oberkategorie|knowledgeItemId|Wissenselement|locationId|Anhang|"+
+        "sourceReferenceId|Von|targetReferenceId|Zu|sourceData|Fundstelle|relationType|Art der Verknüpfung|color|Farbe|quads|Seite und Lage|text|Text|coreStatement|Kernaussage|"+
+        "coreStatementUpdateType|Art der Kernaussage|"+
+        "quotationType|Zitattyp|kind|Art|position|Position|afterId|Nach|dueDate|Fällig|importance|Wichtigkeit|state|Stand|query|Suchabfrage|order|Reihenfolge|autoSort|Automatische Sortierung|"+
+        "ids|Zuordnung|categoryIds|Kategorien|keywordIds|Schlagwörter|groupIds|Gruppen|assignedTo|Zuständig|matchCase|Gross- und Kleinschreibung|matchWholeWord|Ganze Wörter|categories|Kategorien|styleId|Zitationsstil|style|Zitationsstil|styleName|Zitationsstil|uri|Datei");
+    static readonly Dictionary<string,string> TypeNames=Names(
+        "Book|Buch|BookEdited|Sammelwerk|CollectedWorks|Gesammelte Werke|Contribution|Beitrag im Sammelwerk|JournalArticle|Zeitschriftenaufsatz|NewspaperArticle|Zeitungsartikel|"+
+        "InternetDocument|Internetdokument|LegalCommentary|Gesetzeskommentar|ContributionInLegalCommentary|Beitrag im Gesetzeskommentar|CourtDecision|Gerichtsentscheidung|"+
+        "StatuteOrRegulation|Gesetz oder Verordnung|Thesis|Hochschulschrift|ConferenceProceedings|Tagungsband|UnpublishedWork|Graue Literatur|SpecialIssue|Sonderheft|SeriesTitle|Reihentitel|"+
+        "Lecture|Vortrag|Patent|Patent|Standard|Norm");
+    static readonly Dictionary<string,string> ValueNames=Names("Automatic|automatisch|Manual|fest|Low|niedrig|Middle|mittel|High|hoch|NotStarted|offen|Started|begonnen|Advanced|fortgeschritten|Done|erledigt|"+
+        "Male|männlich|Female|weiblich|Neutral|neutral|Unknown|unbekannt|Negative|negativ|SomewhatNegative|eher negativ|SomewhatPositive|eher positiv|Positive|positiv|"+
+        "DirectQuotation|wörtliches Zitat|IndirectQuotation|indirektes Zitat|Summary|Zusammenfassung|Comment|Kommentar|Highlight|Markierung|QuickReference|Schnellverweis");
+    static readonly string[] CodedNames={"coreStatementUpdateType","state","importance","Sex","relationType","quotationType"};
+    // Only these names carry IDs or yes and no. Everywhere else such a value is text and is shown as it will be written.
+    static bool IdName(string n){
+        return n.EndsWith("Id",StringComparison.Ordinal)||n.EndsWith("Ids",StringComparison.Ordinal)||new[]{"id","ids","order","categories","Authors","Collaborators","Editors","Organizations","OthersInvolved","Translators"}.Contains(n);
+    }
+    static readonly string[] SwitchNames={"IsOrganization","Protected","autoSort","matchCase","matchWholeWord","deleteEmptySource","allowLinked"};
+    // Limits, hashes and preconditions. They change nothing in the project.
+    static readonly HashSet<string> SilentNames=new HashSet<string>("operation requestId planSha256 writePlanSha256 schema moduleVersion projectKey projectPath maximumAffectedReferences affectedReferences sha256 protectedSha256 applied allowLinked allowMultiple allowDuplicate encoding allowClear confirmDelete childCount key utc rollback mutation verified xml:space annotationId entityLinkId".Split(' '),StringComparer.Ordinal);
+    static readonly string[] AutoTitleFields={"Title","Subtitle","Year","Date","Authors","Editors","Organizations","LastName","FirstName","Abbreviation","periodicalId"};
+    static Dictionary<string,string> Names(string pairs){
+        var x=pairs.Split('|');var d=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        for(int i=0;i+1<x.Length;i+=2)d.Add(x[i],x[i+1]);return d;
+    }
+    internal static string OperationName(string op){string s;return OperationNames.TryGetValue(op,out s)?s:op;}
+    internal static bool SilentInView(string name){return SilentNames.Contains(name)||name.StartsWith("expected",StringComparison.Ordinal);}
+
+    internal static PlanView ViewPlan(Project p,XmlElement plan,string hash,string projectPath,string runtimeRoot,IEnumerable<XmlElement> following){
+        var b=new ViewBuilder(p,projectPath,runtimeRoot);
+        try{
+            var c=plan["command"];b.V.Id=hash.Substring(0,8);
+            var rest=following==null?new XmlElement[0]:following.ToArray();
+            if(plan.GetAttribute("sdkSaveDuringApply")=="true")b.V.Notes.Add("Citavi speichert den Anhang sofort in die Cloud.");
+            if(rest.Length>0){
+                int n=0,all=rest.Length+1;
+                b.V.Title="Diese "+all+" Importe anwenden?";b.V.Accept="Alle anwenden";
+                b.V.Notes.Add("Jeder Import wird danach gespeichert. Beim ersten Fehler endet der Stapel.");
+                foreach(var x in new[]{c}.Concat(rest)){n++;b.Step(x,n+" von "+all,"Import "+n+": ");}
+                b.Finish("Stapel · "+all+" Importe");
+            }else if(c.GetAttribute("operation")=="composite-plan"){
+                int n=0;var steps=c.SelectNodes("step").Cast<XmlElement>().ToArray();
+                foreach(var x in steps){n++;b.Step(x,n.ToString(System.Globalization.CultureInfo.InvariantCulture),"Schritt "+n+": ");}
+                b.Finish("Sammelplan · "+(steps.Length==1?"1 Schritt":steps.Length+" Schritte"));
+            }else if(plan["sourceJournal"]!=null){
+                b.Undo(plan);b.Finish("Rücknahme");
+            }else{b.Step(c,"","");b.Finish(OperationName(c.GetAttribute("operation")));}
+            return b.V;
+        }catch{b.V.Dispose();throw;}
+    }
+    internal static PlanView ViewDirect(Project p,XmlElement command,string projectPath,string runtimeRoot,string sessionToken){
+        var b=new ViewBuilder(p,projectPath,runtimeRoot);
+        b.V.Title="Diesen Direktauftrag ausführen?";b.V.Accept="Ausführen";
+        b.V.Notes.Add("Direktauftrag in der Testkopie, ohne geprüften Plan.");
+        b.Direct(command,sessionToken);b.Finish(OperationName(command.GetAttribute("operation")));
+        return b.V;
+    }
+    static string JournalSuffix(string op){
+        return op=="undo"?".journal.xml":op=="undo-persons"?".persons.xml":op=="undo-relations"?".relations.xml":op=="undo-knowledge"?".knowledge.xml":op=="undo-composite"?".composite.xml":".organize.xml";
+    }
+    internal static PlanView ViewRebaseline(Project p,bool differs,XmlElement drift,bool clearBlock,string projectPath){
+        var b=new ViewBuilder(p,projectPath,null);
+        b.V.Title=clearBlock?"Speichersperre aufheben?":"Neuen Projektstand übernehmen?";
+        b.V.Accept=clearBlock?"Aufheben":"Übernehmen";
+        b.V.Subject=clearBlock?"Neuabgleich nach ungeklärtem Ausgang":"Neuabgleich mit Abweichungen";
+        if(clearBlock)b.V.Warnings.Add("Ein Upload oder ein Speichern blieb ungeklärt. Prüfe die betroffenen Titel und Anhänge in Citavi, bevor du die Sperre aufhebst.");
+        b.V.Notes.Add("Die Brücke nimmt den Stand der neuen Sicherung als Ausgangspunkt. Am Projekt ändert das nichts.");
+        if(differs)b.Drift(drift);else b.V.Body.Add("Keine Abweichungen vom letzten geprüften Stand");return b.V;
+    }
+
+    sealed class ViewBuilder {
+        internal readonly PlanView V=new PlanView();
+        readonly Project p;readonly string projectPath,runtimeRoot;
+        readonly HashSet<Guid> titles=new HashSet<Guid>(),autoTitles=new HashSet<Guid>();
+        readonly Dictionary<string,string> found=new Dictionary<string,string>(StringComparer.Ordinal);
+        int fields,created;string prefix="";
+        static readonly System.Text.RegularExpressions.Regex Ids=new System.Text.RegularExpressions.Regex("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}([,; |]+[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})*$",System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        internal ViewBuilder(Project p,string projectPath,string runtimeRoot){this.p=p;this.projectPath=projectPath;this.runtimeRoot=runtimeRoot;}
+
+        void Head(string s){V.Body.Add(s);}
+        void Line(string s){V.Body.Add("    "+s);}
+        void Detail(string s){V.Body.Add("        "+s);}
+        void Warn(string s){V.Warnings.Add(prefix+s);}
+        static string Label(string name){string s;return LabelNames.TryGetValue(name,out s)?s:name;}
+        static string TypeName(string raw){string s;return TypeNames.TryGetValue(raw,out s)?s:PlanView.Shown(raw);}
+        internal void Finish(string subject){
+            int auto=autoTitles.Count(id=>{var r=p.References.FirstOrDefault(x=>x.Id==id);return r!=null&&r.ShortTitleUpdateType==UpdateType.Automatic;});
+            if(auto>0)V.Notes.Add("Citavi passt automatische Kurztitel an: "+Count(auto,"Titel","Titel")+".");
+            V.Subject=subject+(created==0?"":" · "+Count(created,"neuer Titel","neue Titel"))+(titles.Count==0?"":" · "+Count(titles.Count,"Titel","Titel"))+(fields==0?"":" · "+Count(fields,"Änderung","Änderungen"));
+        }
+        static string Count(int n,string one,string many){return n+" "+(n==1?one:many);}
+
+        // ---- Names from the open project ----
+        string Name(string id){
+            Guid g;if(!Guid.TryParse(id,out g))return PlanView.QuoteOld(id);
+            string s;if(found.TryGetValue(id,out s))return s;
+            return found[id]=Find(g)??"unbekannter Eintrag "+id;
+        }
+        // The entry a change applies to. Only these titles are counted.
+        string Subject(string id){Guid g;if(Guid.TryParse(id,out g)&&p.References.Any(r=>r.Id==g))titles.Add(g);return Name(id);}
+        // Entries that are already gone from the project keep the name they have in the plan or journal.
+        void Learn(XmlElement plan){
+            foreach(XmlElement x in plan.SelectNodes("(before|after)/state//*[@id]")){
+                string id=x.GetAttribute("id"),name=x.HasAttribute("LastName")?x.GetAttribute("LastName")+(x.GetAttribute("FirstName")==""?"":", "+x.GetAttribute("FirstName")):x.GetAttribute("name")+x.GetAttribute("Name")+x.GetAttribute("title");
+                Guid g;if(name!=""&&!found.ContainsKey(id)&&Guid.TryParse(id,out g)&&Find(g)==null)found[id]=PlanView.QuoteOld(name);
+            }
+        }
+        static string Titled(Reference r){return PlanView.QuoteOld(r.Title)+(String.IsNullOrEmpty(r.Year)?"":" ("+PlanView.Shown(r.Year)+")");}
+        string Find(Guid g){
+            var r=p.References.FirstOrDefault(x=>x.Id==g);if(r!=null)return Titled(r);
+            var person=p.Persons.FirstOrDefault(x=>x.Id==g);if(person!=null)return PlanView.QuoteOld(person.FullName);
+            var journal=p.Periodicals.FirstOrDefault(x=>x.Id==g);if(journal!=null)return PlanView.QuoteOld(journal.Name);
+            var publisher=p.Publishers.FirstOrDefault(x=>x.Id==g);if(publisher!=null)return PlanView.QuoteOld(publisher.Name);
+            var series=p.SeriesTitles.FirstOrDefault(x=>x.Id==g);if(series!=null)return PlanView.QuoteOld(series.Name);
+            var category=p.AllCategories.FirstOrDefault(x=>x.Id==g);
+            if(category!=null){string path=PlanView.QuoteOld(category.Name);for(var up=category.ParentCategory;up!=null;up=up.ParentCategory)path=PlanView.QuoteOld(up.Name)+" › "+path;return path;}
+            var keyword=p.Keywords.FirstOrDefault(x=>x.Id==g);if(keyword!=null)return PlanView.QuoteOld(keyword.Name);
+            var group=p.Groups.FirstOrDefault(x=>x.Id==g);if(group!=null)return PlanView.QuoteOld(group.Name);
+            var task=p.AllTaskItems.FirstOrDefault(x=>x.Id==g);if(task!=null)return PlanView.QuoteOld(task.Name)+(task.Reference==null?"":" bei "+Titled(task.Reference));
+            foreach(var x in p.References){
+                var item=x.Quotations.FirstOrDefault(q=>q.Id==g);if(item!=null)return Item(item)+" in "+Name(x.Id.ToString());
+                var place=x.Locations.FirstOrDefault(q=>q.Id==g);if(place!=null)return Place(place)+" bei "+Name(x.Id.ToString());
+            }
+            var thought=p.Thoughts.FirstOrDefault(x=>x.Id==g);if(thought!=null)return Item(thought);
+            return Style(g);
+        }
+        string Style(Guid g){
+            var manager=p.Engine==null?null:CitaviReadAndInspect.GetProp(p.Engine,"CitationStyleManager");
+            var known=manager==null?null:CitaviReadAndInspect.GetProp(manager,"KnownCitationStyles") as System.Collections.IEnumerable;
+            if(known!=null)foreach(object x in known)
+                if(String.Equals(CitaviReadAndInspect.GetGuidStr(x),g.ToString(),StringComparison.OrdinalIgnoreCase))return PlanView.QuoteOld(CitaviReadAndInspect.GetStr(x,"Name"));
+            return null;
+        }
+        static string Item(KnowledgeItem x){return PlanView.QuoteOld(String.IsNullOrEmpty(x.CoreStatement)?x.Text:x.CoreStatement);}
+        static string Place(Location x){return FileName(x.Address==null?"":x.Address.UriString??x.Address.OriginalString??"");}
+        static string FileName(string path){
+            path=path??"";int cut=path.LastIndexOfAny(new[]{'\\','/'});return PlanView.QuoteOld(cut>=0&&cut+1<path.Length?path.Substring(cut+1):path);
+        }
+        string[] NamesOf(string value){return value.Split(new[]{',',';',' ','|'},StringSplitOptions.RemoveEmptyEntries).Select(Name).ToArray();}
+        string Value(string name,string value,bool old){
+            if(value=="")return "leer";
+            if(IdName(name)&&Ids.IsMatch(value))return String.Join("; ",NamesOf(value));
+            string known;if(CodedNames.Contains(name)&&ValueNames.TryGetValue(value,out known))return known;
+            if(name.EndsWith("Type",StringComparison.Ordinal)||name=="type"){string t=TypeName(value);if(t!=PlanView.Shown(value))return PlanView.Quote(t);}
+            if(SwitchNames.Contains(name)){
+                if(value.Equals("true",StringComparison.OrdinalIgnoreCase))return "ja";
+                if(value.Equals("false",StringComparison.OrdinalIgnoreCase))return "nein";
+            }
+            return old?PlanView.QuoteOld(value):PlanView.Quote(value);
+        }
+        // One changed value. Emptying it also goes to the top of the list.
+        void Change(string subject,string name,string before,string after,string remark){
+            before=before??"";after=after??"";if(before==after)return;
+            fields++;string label=Label(name);
+            bool ids=IdName(name)&&(before==""||Ids.IsMatch(before))&&(after==""||Ids.IsMatch(after));
+            bool set=ids&&(name.Equals("ids",StringComparison.OrdinalIgnoreCase)||name.Equals("categories",StringComparison.OrdinalIgnoreCase));
+            if(after=="")Warn("Leert "+label+(subject==""?"":" bei "+subject));
+            if(set){
+                var old=NamesOf(before);var now=NamesOf(after);
+                var plus=now.Except(old).ToArray();var minus=old.Except(now).ToArray();
+                if(plus.Length+minus.Length==0)Detail(label+", neue Reihenfolge: "+String.Join("; ",now));
+                else Detail(label+": "+String.Join(" · ",new[]{plus.Length==0?"":"neu "+String.Join("; ",plus),minus.Length==0?"":"entfernt "+String.Join("; ",minus)}.Where(x=>x!="").ToArray()));
+            }else if(ids&&name.Equals("order",StringComparison.OrdinalIgnoreCase))Detail("Neue Reihenfolge: "+String.Join("; ",NamesOf(after)));
+            else Detail(label+": "+Value(name,before,true)+" → "+Value(name,after,false)+remark);
+        }
+
+        // ---- Plans ----
+        internal void Step(XmlElement c,string number,string warnPrefix){
+            prefix=warnPrefix;string op=c.GetAttribute("operation");
+            bool chapters=op=="create-category-paths";
+            if(chapters||op=="assign-categories"||op=="rename-categories")CitaviChapterCategories.CheckShape(c);
+            Head((number==""?"":number+"  ")+OperationName(op));
+            var kids=c.SelectNodes("*").Cast<XmlElement>().ToArray();
+            if(op=="apply-batch"){Fields(kids);return;}
+            if(op=="import-record"){foreach(var k in kids)Record(k);return;}
+            foreach(var k in kids){
+                if(k.Name=="personPlan")Persons(k);
+                else if(k.Name=="relationPlan")Relations(k);
+                else if(k.Name=="people")Persons(CitaviPeople.Prepare(p,k,projectPath).DocumentElement);
+                else if(k.Name=="relations"){
+                    if(k.HasAttribute("periodicalFromStep")){
+                        Line(Subject(k.GetAttribute("referenceId")));fields++;
+                        Detail("Zeitschrift: die neue Zeitschrift aus Schritt "+PlanView.Shown(k.GetAttribute("periodicalFromStep")));
+                    }else Relations(CitaviRelations.Prepare(p,k,projectPath,MaxAffectedReferences()).DocumentElement);
+                }
+                // Previews repeat what the relation plan above already shows.
+                else if(k.Name=="cataloguePreview"||k.Name=="typePreview"||k.Name=="periodicalSource")continue;
+                else if(k.Name=="path"){fields++;Line((chapters?PlanView.Quote(CitaviChapterCategories.RootName)+" › ":"")+String.Join(" › ",k.SelectNodes("segment").Cast<XmlElement>().Select(x=>PlanView.Quote(x.InnerText)).ToArray()));}
+                else Entry(k,op);
+            }
+            if(chapters&&!p.Categories.Any(x=>x.Name==CitaviChapterCategories.RootName))Line("Die Oberkategorie "+PlanView.Quote(CitaviChapterCategories.RootName)+" entsteht neu.");
+            if(op=="remove-attachment")Warn("Löscht einen Anhang. Citavi stellt ihn nicht wieder her.");
+            if(op=="reorder-categories"||op=="rename-categories"||op=="set-citation-style")Whole(0);
+        }
+        internal void Direct(XmlElement c,string sessionToken){
+            string op=c.GetAttribute("operation");
+            if(op.StartsWith("undo",StringComparison.Ordinal)){
+                string sha;var j=ReadAndParseBoundedXml(CitaviWritePlans.Journal(runtimeRoot,c,JournalSuffix(op),sessionToken),out sha);
+                V.Recheck=delegate{
+                    string now;ReadAndParseBoundedXml(CitaviWritePlans.Journal(runtimeRoot,c,JournalSuffix(op),sessionToken),out now);
+                    if(now!=sha)throw new InvalidOperationException("Das Ursprungsjournal hat sich während der Bestätigung geändert. Nichts geändert.");
+                };
+                UndoJournal(j,op=="undo"?"apply-batch":j.GetAttribute("operation"),"");return;
+            }
+            Step(c,"","");
+        }
+        void Whole(int affected){
+            string s="Wirkt im ganzen Projekt"+(affected>0?", betroffene Titel: "+affected:"")+".";
+            if(!V.Notes.Contains(s))V.Notes.Add(s);
+        }
+        void Fields(IEnumerable<XmlElement> changes){
+            string last="";
+            foreach(var x in changes){
+                string id=x.GetAttribute("id"),field=x.GetAttribute("field"),subject=Subject(id);
+                if(id!=last)Line(subject);last=id;
+                string before=Scalar(x["expected"]),after=Scalar(x["value"]);
+                bool auto=x.GetAttribute("expectedUpdateType")=="Automatic";
+                if(before==after&&auto){fields++;Detail(Label(field)+": "+Value(field,after,false)+" (bisher automatisch, danach fest)");}
+                else Change(subject,field,before,after,auto?" (bisher automatisch, danach fest)":"");
+                Automatic(id,field);
+            }
+        }
+        void Automatic(string id,string field){Guid g;if(AutoTitleFields.Contains(field)&&Guid.TryParse(id,out g))autoTitles.Add(g);}
+        void Record(XmlElement r){
+            string existing=r.GetAttribute("existingId"),type=r.GetAttribute("type");
+            if(existing!=""){
+                fields++;Line("Anhang für "+Subject(existing));
+            }else{
+                created++;var title=r.SelectSingleNode("field[@name='Title']");
+                Line("Neuer Titel "+PlanView.Quote(title==null?"":title.InnerText)+", "+TypeName(type));
+                foreach(XmlElement f in r.SelectNodes("field"))if(f.GetAttribute("name")!="Title")Detail(Label(f.GetAttribute("name"))+": "+PlanView.Quote(f.InnerText));
+                foreach(string role in new[]{"author","editor"}){
+                    var people=r.SelectNodes(role).Cast<XmlElement>().Select(x=>PlanView.Quote(x.GetAttribute("last")+(x.GetAttribute("first")==""?"":", "+x.GetAttribute("first")))).ToArray();
+                    if(people.Length>0)Detail(Label(role+"s")+": "+String.Join("; ",people));
+                }
+                foreach(XmlElement x in r.SelectNodes("publisher|series"))Detail(Label(x.Name)+": "+PlanView.Quote(x.InnerText));
+                foreach(XmlElement x in r.SelectNodes("periodical"))Detail("Zeitschrift: "+PlanView.Quote(x.InnerText)+(x.GetAttribute("issn")==""?"":", ISSN "+PlanView.Quote(x.GetAttribute("issn"))));
+                foreach(XmlElement x in r.SelectNodes("parent"))Detail(Label("parent")+": "+Name(x.GetAttribute("id")));
+            }
+            foreach(XmlElement x in r.SelectNodes("file"))Detail("Datei: "+FileName(x.GetAttribute("source"))+(x.GetAttribute("notes")==""?"":", Notiz "+PlanView.Quote(x.GetAttribute("notes"))));
+            foreach(XmlElement x in r.SelectNodes("*"))if(!new[]{"field","author","editor","publisher","series","periodical","parent","file"}.Contains(x.Name))Entry(x,"");
+            if(r.HasAttribute("allowNewDespite"))
+                Warn("Legt trotz möglicher Dublette neu an. Vorhanden: "+String.Join("; ",NamesOf(r.GetAttribute("allowNewDespite")))+". Begründung: "+PlanView.Quote(r.GetAttribute("allowNewReason")));
+        }
+        void Persons(XmlElement plan){
+            Learn(plan);
+            string op=plan.GetAttribute("operation");
+            if(op=="create-person"){NewEntry("Neue Person",plan,new[]{"FirstName","LastName","Abbreviation","IsOrganization"});return;}
+            if(op=="merge-persons"){
+                fields++;Line(Name(plan.GetAttribute("sourceId"))+" → "+Name(plan.GetAttribute("targetId")));
+                Warn("Person "+Name(plan.GetAttribute("sourceId"))+" geht in "+Name(plan.GetAttribute("targetId"))+" auf"+(plan.GetAttribute("deleteEmptySource")=="true"?" und wird danach gelöscht.":"."));
+            }
+            States(plan["before"],plan["after"]);
+            foreach(XmlElement r in plan.SelectNodes("before/state/references/reference"))Automatic(r.GetAttribute("id"),"Authors");
+            if(op!="replace-reference-persons")Whole(plan.SelectNodes("before/state/references/reference").Count);
+        }
+        void Relations(XmlElement plan){
+            Learn(plan);
+            string op=plan.GetAttribute("operation");
+            if(op=="merge-periodicals")Warn("Zeitschrift "+Name(plan.GetAttribute("sourceId"))+" geht in "+Name(plan.GetAttribute("targetId"))+" auf.");
+            if(op=="convert-commentary")Warn("Wandelt "+(plan.GetAttribute("parentReferenceId")==""?"mehrere Titel":Name(plan.GetAttribute("parentReferenceId")))+" samt Beiträgen in Gesetzeskommentare um.");
+            foreach(XmlElement t in plan.SelectNodes("typeChange")){
+                string hidden=t.GetAttribute("hiddenFields");
+                Warn("Ändert den Dokumenttyp von "+Name(t.GetAttribute("referenceId"))+": "+TypeName(t.GetAttribute("expectedType"))+" → "+TypeName(t.GetAttribute("targetType"))+
+                    (hidden==""?"":". Danach nicht mehr sichtbar: "+String.Join(", ",hidden.Split(',').Select(x=>Label(x.Trim())).ToArray())));
+            }
+            if(plan.GetAttribute("createSeriesTitleName")!="")Line("Neue Reihe "+PlanView.Quote(plan.GetAttribute("createSeriesTitleName")));
+            States(plan["before"],plan["after"],!CitaviRelations.IsCatalogue(op));
+            if(op=="merge-periodicals"||op=="edit-periodicals"||op=="set-person-sex"){
+                int n;Int32.TryParse(plan.GetAttribute("affectedReferences"),out n);Whole(n);
+            }
+        }
+        void NewEntry(string what,XmlElement x,string[] names){
+            fields++;Line(what);
+            foreach(string n in names)if(x.GetAttribute(n)!="")Detail(Label(n)+": "+Value(n,x.GetAttribute(n),false));
+        }
+        static XmlElement[] Entities(XmlElement state){
+            return state==null?new XmlElement[0]:state.SelectNodes("state//*[@id]").Cast<XmlElement>().ToArray();
+        }
+        // Every publisher on its own, so that a name with a separator cannot pass for two.
+        string Publishers(XmlElement e){
+            string ids=e.GetAttribute("publisherIds");
+            if(e.GetAttribute("create")=="true")return PlanView.Quote(e.GetAttribute("name"));
+            return ids==""?"leer":String.Join("; ",NamesOf(ids));
+        }
+        // The plan carries the checked state before and after. Only their differences reach the project.
+        void States(XmlElement before,XmlElement after,bool complete=true){
+            var old=Entities(before).GroupBy(x=>x.Name+"|"+x.GetAttribute("id")).ToDictionary(g=>g.Key,g=>g.First());
+            var seen=new HashSet<string>();var removed=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var x in Entities(after)){
+                string id=x.GetAttribute("id"),mark=x.Name+"|"+id;XmlElement was;
+                var names=x.Attributes.Cast<XmlAttribute>().Select(a=>a.Name).Where(n=>n!="id"&&!SilentNames.Contains(n)).ToArray();
+                if(id==""||!old.TryGetValue(mark,out was)){NewEntry("Neu: "+(x.GetAttribute("name")+x.GetAttribute("Name")==""?Name(id):PlanView.Quote(x.GetAttribute("name")+x.GetAttribute("Name"))),x,names);continue;}
+                if(!seen.Add(mark))continue;
+                if(was.HasAttribute("publisherIds")||x.HasAttribute("publisherIds")){
+                    bool created=was.GetAttribute("create")=="true"||x.GetAttribute("create")=="true";
+                    if(!created&&was.GetAttribute("publisherIds")==x.GetAttribute("publisherIds"))continue;
+                    fields++;Line(Subject(id));Detail("Verlag: "+Publishers(was)+" → "+(x.GetAttribute("create")=="true"?"neuer Verlag ":"")+Publishers(x));
+                    if(Publishers(x)=="leer")Warn("Leert Verlag bei "+Name(id));
+                    if(was.GetAttribute("create")=="true"&&removed.Add(was.GetAttribute("name")))Warn("Löscht den angelegten Verlag "+PlanView.Quote(was.GetAttribute("name"))+".");
+                    continue;
+                }
+                var changed=names.Union(was.Attributes.Cast<XmlAttribute>().Select(a=>a.Name).Where(n=>n!="id"&&!SilentNames.Contains(n)))
+                    .Where(n=>was.GetAttribute(n)!=x.GetAttribute(n)&&!(n=="seriesTitleId"&&was.GetAttribute("seriesTitleName")!=x.GetAttribute("seriesTitleName")))
+                    .Select(n=>Tuple.Create(n,was.GetAttribute(n),x.GetAttribute(n))).ToArray();
+                if(changed.All(c=>c.Item2==c.Item3))continue;
+                string subject=Subject(id);Line(subject);
+                foreach(var c in changed){Change(subject,c.Item1,c.Item2,c.Item3,"");Automatic(id,c.Item1);}
+            }
+            var left=new HashSet<string>(Entities(after).Select(x=>x.Name+"|"+x.GetAttribute("id")));
+            if(complete)foreach(var x in Entities(before))
+                if(!left.Contains(x.Name+"|"+x.GetAttribute("id")))Warn("Entfällt: "+Name(x.GetAttribute("id")));
+        }
+
+        // ---- Every other order: all values it carries, old and new side by side ----
+        static readonly string[] Subjects={"id","referenceId","knowledgeItemId","categoryId","sourceReferenceId"};
+        static Dictionary<string,string> Values(XmlElement e){
+            var d=new Dictionary<string,string>(StringComparer.Ordinal);
+            foreach(XmlAttribute a in e.Attributes)d[a.Name]=a.Value;
+            foreach(XmlElement x in e.SelectNodes("*"))if(Leaf(x)){
+                if(d.ContainsKey(x.Name))throw new InvalidOperationException("Eine Angabe steht mehrfach im Auftrag und lässt sich nicht eindeutig anzeigen: "+x.Name+". Nichts geändert.");
+                d[x.Name]=CitaviMacro.ReadScalar(x);
+            }
+            return d;
+        }
+        // A stored value may be encoded because XML cannot carry every character. The view always shows the decoded value.
+        static bool Leaf(XmlElement x){return x.SelectNodes("*").Count==0&&x.Attributes.Cast<XmlAttribute>().All(a=>a.Name=="encoding"||a.Name=="xml:space");}
+        static string Scalar(XmlElement x){return x==null?"":CitaviMacro.ReadScalar(x);}
+        static string Lower(string s){return s==""?s:Char.ToLowerInvariant(s[0])+s.Substring(1);}
+        bool AutomaticCore(string id){
+            Guid g;if(!Guid.TryParse(id,out g))return false;
+            var item=p.References.SelectMany(x=>x.Quotations).Concat(p.Thoughts).FirstOrDefault(x=>x.Id==g);
+            return item!=null&&item.CoreStatementUpdateType==UpdateType.Automatic;
+        }
+        void Entry(XmlElement e,string op){
+            var v=Values(e);string subject="",subjectKey=Subjects.FirstOrDefault(s=>v.ContainsKey(s)&&v[s]!="");
+            if(subjectKey!=null)subject=Subject(v[subjectKey]);
+            string parent=op=="reorder-categories"&&v.ContainsKey("parentCategoryId")?v["parentCategoryId"]:"";
+            Line(subject!=""?subject:LabelNames.ContainsKey(e.Name)?Label(e.Name):op=="reorder-categories"?(parent==""?"Oberste Ebene":"Unterkategorien von "+Name(parent)):"Neuer Eintrag");
+            var done=new HashSet<string>(StringComparer.Ordinal);if(subjectKey!=null)done.Add(subjectKey);
+            if(op=="reorder-categories")done.Add("parentCategoryId");
+            if(v.ContainsKey("allowDuplicate")&&v["allowDuplicate"]=="true")Warn("Legt trotz vorhandenem gleichem Eintrag neu an"+(subject==""?".":": "+subject+"."));
+            // The title only repeats which entry is meant.
+            if(op=="assign-categories")done.Add("title");
+            int before=fields;
+            foreach(string key in v.Keys.ToArray()){
+                if(!key.StartsWith("expected",StringComparison.Ordinal)||key.Length==8)continue;
+                done.Add(key);string rest=key.Substring(8);
+                var next=new[]{"target"+rest,"new"+rest,Lower(rest)}.Where(v.ContainsKey).ToArray();
+                if(next.Length>1)throw new InvalidOperationException("Der neue Wert steht mehrfach im Auftrag und lässt sich nicht eindeutig anzeigen: "+Lower(rest)+". Nichts geändert.");
+                string to=next.FirstOrDefault();
+                if(to==null||SilentNames.Contains(to)||op=="remove-attachment")continue;
+                done.Add(to);
+                string fixedNow=rest=="CoreStatement"&&AutomaticCore(v[subjectKey])?" (bisher automatisch, danach fest)":"";
+                if(fixedNow!=""&&v[key]==v[to]){fields++;Detail(Label(Lower(rest))+": "+Value(Lower(rest),v[to],false)+fixedNow);}
+                else Change(subject,Lower(rest),v[key],v[to],fixedNow);
+            }
+            // The attachment is identified by its address. Citavi keeps the file name at its end.
+            if(op=="remove-attachment"&&v.ContainsKey("expectedUri"))Detail("Datei: "+FileName(v["expectedUri"]));
+            foreach(string key in v.Keys){
+                if(done.Contains(key)||SilentNames.Contains(key))continue;
+                string name=key.StartsWith("target",StringComparison.Ordinal)&&key.Length>6&&!LabelNames.ContainsKey(key)?Lower(key.Substring(6)):key;
+                Detail(Label(name)+": "+Value(name,v[key],false));
+            }
+            foreach(XmlElement x in e.SelectNodes("*"))if(!Leaf(x)){
+                if(x.HasAttribute("id")&&x.Attributes.Count==1&&x.SelectNodes("*").Count==0)Detail(Label(x.Name)+": "+Name(x.GetAttribute("id")));
+                else{
+                    foreach(XmlAttribute a in x.Attributes)if(!SilentNames.Contains(a.Name))Detail(Label(a.Name)+": "+Value(a.Name,a.Value,false));
+                    if(x.SelectNodes("*").Count==0){if(x.InnerText!="")Detail(Label(x.Name)+": "+PlanView.Quote(x.InnerText));}
+                    else Entry(x,"");
+                }
+            }
+            if(fields==before)fields++;
+        }
+
+        // ---- Undo: shown from the hash-checked journals, last step first ----
+        XmlElement Checked(string file,string sha){
+            var held=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read);V.Held.Add(held);
+            string actual;var j=ReadAndParseBoundedXml(file,out actual);
+            if(sha==""||actual!=sha)throw new InvalidOperationException("Ein Ursprungsjournal wurde verändert. Nichts geändert.");
+            return j;
+        }
+        internal void Undo(XmlElement plan){
+            var source=plan["sourceJournal"];
+            var j=Checked(CloudAttachmentUpload.LocalPath(source.GetAttribute("file"),"source journal"),source.GetAttribute("sha256"));
+            if(j.Name!="compositeJournal"){UndoJournal(j,plan["command"].GetAttribute("operation")=="undo"?"apply-batch":j.GetAttribute("operation"),"");return;}
+            var steps=j.SelectNodes("step").Cast<XmlElement>().Reverse().ToArray();int n=0;
+            foreach(var s in steps){
+                string op=s.GetAttribute("operation"),file=NativeJournalPathForOp(runtimeRoot,s.GetAttribute("session"),op,s.GetAttribute("requestId"));
+                n++;prefix="Schritt "+n+": ";
+                if(op=="import-record"){
+                    Head(n+"  Import zurücknehmen");Line(Name(s.GetAttribute("createdReferenceId")));fields++;
+                    Warn("Löscht den importierten Titel "+Name(s.GetAttribute("createdReferenceId"))+".");continue;
+                }
+                if(file=="")throw new InvalidOperationException("Ein Ursprungsjournal fehlt. Nichts geändert.");
+                UndoJournal(Checked(file,s.GetAttribute("nativeJournalSha256")),op,n+"  ");
+            }
+        }
+        void UndoJournal(XmlElement j,string op,string number){
+            Head(number+"Zurücknehmen: "+OperationName(op));
+            if(op=="apply-batch"){
+                string last="";
+                foreach(XmlElement x in j.SelectNodes("change")){
+                    string id=x.GetAttribute("id"),subject=Subject(id);if(id!=last)Line(subject);last=id;
+                    string before=Scalar(x["after"]),after=Scalar(x["before"]),mode=x.GetAttribute("beforeUpdateType")=="Automatic"?" (danach wieder automatisch)":"";
+                    if(mode!=""&&before==after){fields++;Detail(Label(x.GetAttribute("field"))+": "+Value(x.GetAttribute("field"),after,false)+mode);}
+                    else Change(subject,x.GetAttribute("field"),before,after,mode);
+                    Automatic(id,x.GetAttribute("field"));
+                }
+                return;
+            }
+            var plan=j["personPlan"]??j["relationPlan"];
+            if(plan!=null){
+                Learn(plan);
+                if(op=="merge-persons"||op=="merge-periodicals"){
+                    fields++;Line("Trennt "+Name(plan.GetAttribute("sourceId"))+" wieder von "+Name(plan.GetAttribute("targetId"))+(plan.GetAttribute("deleteEmptySource")=="true"?" und legt den gelöschten Eintrag neu an":""));
+                }
+                if(op=="create-person"){fields++;Warn("Löscht die angelegte Person "+PlanView.Quote(plan.GetAttribute("LastName")+(plan.GetAttribute("FirstName")==""?"":", "+plan.GetAttribute("FirstName")))+".");return;}
+                if(op=="create-periodical"){
+                    fields++;foreach(XmlElement x in plan.SelectNodes("after/state/entry"))Warn("Löscht die angelegte Zeitschrift "+PlanView.Quote(x.GetAttribute("Name"))+".");return;
+                }
+                if(plan.GetAttribute("createSeriesTitleName")!="")Warn("Entfernt die angelegte Reihe "+PlanView.Quote(plan.GetAttribute("createSeriesTitleName"))+", falls kein anderer Titel sie nutzt.");
+                States(plan["after"],plan["before"],!CitaviRelations.IsCatalogue(op));
+                foreach(XmlElement t in plan.SelectNodes("typeChange"))
+                    Warn("Ändert den Dokumenttyp von "+Name(t.GetAttribute("referenceId"))+" zurück: "+TypeName(t.GetAttribute("targetType"))+" → "+TypeName(t.GetAttribute("expectedType")));
+                return;
+            }
+            foreach(XmlElement x in j.SelectNodes("*")){
+                var v=Values(x);
+                if(x.Name.StartsWith("created",StringComparison.Ordinal)||x.Name=="highlight"){
+                    fields++;string id=v.ContainsKey("knowledgeItemId")?v["knowledgeItemId"]:v.ContainsKey("id")?v["id"]:"";
+                    string what=x.Name=="createdLink"?"die Verknüpfung von "+Name(v["sourceReferenceId"])+" zu "+Name(v["targetReferenceId"]):
+                        x.Name=="createdSavedSearch"?"die gespeicherte Suche "+PlanView.Quote(v["name"]):
+                        x.Name=="highlight"?"die Markierung im PDF zu "+Name(id):
+                        x.Name=="createdTask"?"die Aufgabe "+Name(id):x.Name=="created"&&v.ContainsKey("name")?"die Kategorie "+PlanView.QuoteOld(v["name"]):Name(id);
+                    Line("Löscht "+what);Warn("Löscht "+what+".");continue;
+                }
+                string subjectKey=Subjects.FirstOrDefault(s=>v.ContainsKey(s)&&v[s]!=""),subject=subjectKey==null?"":Subject(v[subjectKey]);
+                Line(subject==""?(LabelNames.ContainsKey(x.Name)?Label(x.Name):OperationName(op)):subject);
+                foreach(string key in v.Keys)if(key.StartsWith("after",StringComparison.Ordinal)&&key!="afterId"&&v.ContainsKey("before"+key.Substring(5)))
+                    Change(subject,Lower(key.Substring(5)),v[key],v["before"+key.Substring(5)],"");
+            }
+        }
+
+        // ---- Rebaseline ----
+        internal void Drift(XmlElement drift){
+            if(drift==null){V.Warnings.Add("Die Abweichungen liessen sich nicht bestimmen.");return;}
+            Head("Abweichungen vom letzten geprüften Stand");
+            foreach(var kind in new[]{Tuple.Create("removed","Titel entfernt"),Tuple.Create("added","Titel neu"),Tuple.Create("modified","Titel geändert")}){
+                string n=drift.GetAttribute(kind.Item1+"Count");if(n==""||n=="0")continue;
+                if(kind.Item1=="removed")V.Warnings.Add(kind.Item2+": "+n);
+                Line(kind.Item2+": "+n);
+                foreach(XmlElement x in drift.SelectNodes(kind.Item1+"Ref")){
+                    // Citavi notes time and user with every change. Naming them says nothing about the change itself.
+                    var changed=x.GetAttribute("fields").Split(',').Where(f=>f!=""&&!new[]{"#structure","ModifiedOn","ModifiedBy","CreatedOn","CreatedBy"}.Contains(f)).Select(f=>PlanView.Shown(Label(f))).ToArray();
+                    Detail(Name(x.GetAttribute("id"))+(changed.Length==0?"":": "+String.Join(", ",changed)));
+                }
+                int shown=drift.SelectNodes(kind.Item1+"Ref").Count,all;
+                if(Int32.TryParse(n,out all)&&all>shown)Detail("und "+(all-shown)+" weitere");
+            }
+            foreach(XmlElement x in drift.SelectNodes("changedSection")){
+                var counts=new[]{Tuple.Create("added","neu"),Tuple.Create("removed","entfernt"),Tuple.Create("modified","geändert")}
+                    .Where(c=>x.GetAttribute(c.Item1+"Count")!=""&&x.GetAttribute(c.Item1+"Count")!="0").Select(c=>x.GetAttribute(c.Item1+"Count")+" "+c.Item2).ToArray();
+                Line(SectionName(x.GetAttribute("name"))+(counts.Length==0?": geändert":": "+String.Join(", ",counts)));
+            }
+        }
+        static string SectionName(string raw){
+            string s;return Sections.TryGetValue(raw,out s)?s:PlanView.Shown(raw);
+        }
+        static readonly Dictionary<string,string> Sections=Names("Persons|Personen|Periodicals|Zeitschriften|Publishers|Verlage|SeriesTitles|Reihen|Categories|Kategorien|Keywords|Schlagwörter|Groups|Gruppen|"+
+            "KnowledgeItems|Wissenselemente|Locations|Anhänge und Standorte|TaskItems|Aufgaben|Annotations|PDF-Markierungen|EntityLinks|Verknüpfungen|ProjectSettings|Projekteinstellungen|"+
+            "ReferenceAuthors|Autoren der Titel|ReferenceEditors|Herausgeber der Titel|ReferenceCategories|Kategorien der Titel|ReferenceKeywords|Schlagwörter der Titel|ReferenceGroups|Gruppen der Titel|"+
+            "ReferencePublishers|Verlage der Titel|CategoryCategories|Kategorienbaum|KnowledgeItemCategories|Kategorien der Wissenselemente|CitaviExchangeData|Projektdaten");
     }
 }

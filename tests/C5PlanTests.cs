@@ -1,4 +1,4 @@
-using System;using System.IO;using System.Linq;using System.Xml;using System.Reflection;using System.Threading.Tasks;using SwissAcademic.Citavi;
+using System;using System.Collections.Generic;using System.IO;using System.Linq;using System.Xml;using System.Reflection;using System.Threading.Tasks;using SwissAcademic.Citavi;
 class C5PlanTests {
  static string root;static int n;
  static void Check(bool x,string s){if(!x)throw new Exception(s);n++;Console.WriteLine("PASS C5 plans "+s);}
@@ -38,12 +38,17 @@ class C5PlanTests {
     };
     execP("PRAGMA encoding = 'UTF-16le';",null);
     execP("BEGIN TRANSACTION",null);
-    string[] refCols=new[]{"Title","Subtitle","Year","Date","Edition","Volume","Number","PlaceOfPublication","PageCount","PageRange","OnlineAddress","DOI","ISBN","Notes","Abstract","ShortTitle","CitationKey","SpecificField1","SpecificField2","SpecificField3","SpecificField4","SpecificField5","SpecificField6","SpecificField7","CustomField1","CustomField2","CustomField3","CustomField4","CustomField5","CustomField6","CustomField7","CustomField8","CustomField9","TitleSupplement","ParallelTitle","TranslatedTitle","UniformTitle","OriginalPublication","Language","AccessDate","Additions","PubMedID","ArXivID"};
+    string[] refCols=new[]{"Title","Subtitle","Year","Date","Edition","Volume","Number","PlaceOfPublication","PageCount","PageRange","OnlineAddress","DOI","ISBN","Notes","Abstract","ShortTitle","CitationKey","SpecificField1","SpecificField2","SpecificField3","SpecificField4","SpecificField5","SpecificField6","SpecificField7","CustomField1","CustomField2","CustomField3","CustomField4","CustomField5","CustomField6","CustomField7","CustomField8","CustomField9","TableOfContents","Evaluation","TitleSupplement","ParallelTitle","TranslatedTitle","UniformTitle","OriginalPublication","Language","AccessDate","Additions","PubMedID","ArXivID"};
     execP("CREATE TABLE Reference (ID BLOB PRIMARY KEY, ReferenceType TEXT, "+String.Join(", ",refCols.Select(c=>c+" TEXT").ToArray())+");",null);
     execP("CREATE TABLE Location (ID BLOB PRIMARY KEY, ReferenceID BLOB, Address TEXT);",null);
     execP("CREATE TABLE ReferenceReference (ParentReferenceID BLOB, ChildReferenceID BLOB);",null);
-    execP("CREATE TABLE Person (ID BLOB PRIMARY KEY, LastName TEXT, FirstName TEXT);",null);
+    execP("CREATE TABLE Person (ID BLOB PRIMARY KEY, LastName TEXT, FirstName TEXT, MiddleName TEXT, Prefix TEXT, Suffix TEXT, Title TEXT, Abbreviation TEXT, LastNameForSorting TEXT, Notes TEXT, Sex INT);",null);
+    foreach(string role in new[]{"ReferenceAuthor","ReferenceEditor","ReferenceCollaborator","ReferenceOrganization","ReferenceOthersInvolved","ReferenceTranslator"})
+     execP("CREATE TABLE "+role+" (ReferenceID BLOB, PersonID BLOB, [Index] INT);",null);
     execP("CREATE TABLE Periodical (ID BLOB PRIMARY KEY, Name TEXT);",null);
+    var seriesRows=snapshot==null?new XmlElement[0]:snapshot.SelectNodes("SeriesTitles/SeriesTitle").Cast<XmlElement>().ToArray();
+    if(seriesRows.Length>0)execP("CREATE TABLE SeriesTitle (ID BLOB PRIMARY KEY, Name TEXT);",null);
+    foreach(XmlElement row in seriesRows)execP("INSERT INTO SeriesTitle (ID, Name) VALUES (@id, @n);",new object[]{"@id",Guid.Parse(row.GetAttribute("id")).ToByteArray(),"@n",SnapScalar(row,"Name")});
     execP("CREATE TABLE Category (ID BLOB PRIMARY KEY, Name TEXT);",null);
     execP("CREATE TABLE CategoryCategory (ParentCategoryID BLOB, SubcategoryID BLOB, [Index] INT);",null);
     execP("CREATE TABLE [Group] (ID BLOB PRIMARY KEY, Name TEXT);",null);
@@ -122,7 +127,12 @@ class C5PlanTests {
        execP("INSERT INTO KnowledgeItemCategory (KnowledgeItemID, CategoryID, KnowledgeItemIndex) VALUES (@l, @r, @i);",new object[]{"@l",lg.ToByteArray(),"@r",rg.ToByteArray(),"@i",idx});
       }
      }
-     foreach(XmlElement pe in snapshot.SelectNodes("Persons/Person"))execP("INSERT INTO Person (ID, LastName, FirstName) VALUES (@id, @ln, @fn);",new object[]{"@id",Guid.Parse(pe.GetAttribute("id")).ToByteArray(),"@ln",SnapScalar(pe,"LastName"),"@fn",SnapScalar(pe,"FirstName")});
+     foreach(XmlElement pe in snapshot.SelectNodes("Persons/Person"))execP("INSERT INTO Person (ID, LastName, FirstName, MiddleName, Prefix, Suffix, Title, Abbreviation, LastNameForSorting, Notes, Sex) VALUES (@id, @ln, @fn, @mn, @pr, @su, @ti, @ab, @so, @no, @se);",new object[]{"@id",Guid.Parse(pe.GetAttribute("id")).ToByteArray(),"@ln",SnapScalar(pe,"LastName"),"@fn",SnapScalar(pe,"FirstName"),"@mn",SnapScalar(pe,"MiddleName"),"@pr",SnapScalar(pe,"Prefix"),"@su",SnapScalar(pe,"Suffix"),"@ti",SnapScalar(pe,"Title"),"@ab",SnapScalar(pe,"Abbreviation"),"@so",SnapScalar(pe,"LastNameForSorting"),"@no",SnapScalar(pe,"Notes"),"@se",SnapScalar(pe,"Sex")==""?0:Int32.Parse(SnapScalar(pe,"Sex"))});
+     foreach(string role in new[]{"ReferenceAuthor","ReferenceEditor","ReferenceCollaborator","ReferenceOrganization","ReferenceOthersInvolved","ReferenceTranslator"})
+      foreach(XmlElement on in snapshot.SelectNodes((role=="ReferenceOthersInvolved"?role:role+"s")+"/OnetoN")){
+       var ids=on.InnerText.Split(';');
+       for(int i=1;i<ids.Length;i++)execP("INSERT INTO "+role+" (ReferenceID, PersonID, [Index]) VALUES (@r, @p, @i);",new object[]{"@r",Guid.Parse(ids[0]).ToByteArray(),"@p",Guid.Parse(ids[i]).ToByteArray(),"@i",i-1});
+      }
      foreach(XmlElement pe in snapshot.SelectNodes("Periodicals/Periodical"))execP("INSERT INTO Periodical (ID, Name) VALUES (@id, @n);",new object[]{"@id",Guid.Parse(pe.GetAttribute("id")).ToByteArray(),"@n",SnapScalar(pe,"Name")});
      foreach(XmlElement ce in snapshot.SelectNodes("Categories/Category"))execP("INSERT INTO Category (ID, Name) VALUES (@id, @n);",new object[]{"@id",Guid.Parse(ce.GetAttribute("id")).ToByteArray(),"@n",SnapScalar(ce,"Name")});
      foreach(XmlElement ge in snapshot.SelectNodes("Groups/Group"))execP("INSERT INTO [Group] (ID, Name) VALUES (@id, @n);",new object[]{"@id",Guid.Parse(ge.GetAttribute("id")).ToByteArray(),"@n",SnapScalar(ge,"Name")});
@@ -267,7 +277,7 @@ class C5PlanTests {
    return result;
   }
   public XmlElement Proposal(string field="Title",string value="After"){var p=Doc("<proposal operation='apply-batch'><change><value/></change></proposal>").DocumentElement;p["change"].SetAttribute("id",R.Id.ToString());p["change"].SetAttribute("field",field);p["change"]["value"].InnerText=value;return p;}
-  public XmlDocument Plan(XmlElement proposal=null,bool recordPreparation=true){return CitaviWritePlans.Prepare(P,proposal??Proposal(),BoundPath,Path.GetDirectoryName(Session),new string('b',32),Snapshot(),null,recordPreparation?Safety:null);}
+  public XmlDocument Plan(XmlElement proposal=null,bool recordPreparation=true){var plan=CitaviWritePlans.Prepare(P,proposal??Proposal(),BoundPath,Path.GetDirectoryName(Session),new string('b',32),Snapshot(),null,recordPreparation?Safety:null);PlanViewCheck.ShowsEverything(P,plan.DocumentElement,BoundPath,Path.GetDirectoryName(Session));return plan;}
   public XmlElement Evidence(XmlDocument plan,XmlDocument customSnapshot=null,string customArchive=null,string customCreatedUtc=null){var e=Doc("<archiveEvidence schema='1'><references/></archiveEvidence>").DocumentElement;
    var snapNode=customSnapshot!=null?customSnapshot.DocumentElement:(XmlElement)plan.DocumentElement.SelectSingleNode("before/CitaviExchangeData");
    if(customArchive==null&&customSnapshot==null&&customCreatedUtc==null){
@@ -1455,7 +1465,7 @@ class C5PlanTests {
   Reject(delegate{f.Apply(plan,evidence);},"local archive for different path rejected");
   Check(f.NativeCalls==0&&f.R.Title=="Before","local rejection leaves state intact");
   f=new Fixture(true);plan=f.Plan();hash=CitaviWritePlans.Hash(plan.DocumentElement);
-  var done=f.Apply(plan);Check(f.R.Title=="After"&&f.Saves==0&&done.GetAttribute("diffVerified")!="false"&&done.GetAttribute("state")=="plan-completed-sdk-not-saved"&&done.GetAttribute("saveRequired")=="true","local verified SDK apply");
+  var done=f.Apply(plan);Check(f.R.Title=="After"&&f.Saves==0&&done.GetAttribute("diffVerified")=="true"&&done.GetAttribute("highlightDiffVerified")=="true"&&done.GetAttribute("state")=="plan-completed-sdk-not-saved"&&done.GetAttribute("saveRequired")=="true","local verified SDK apply");
   Reject(delegate{f.Apply(plan);},"local replay refused");
   Reject(delegate{f.Save(new string('e',64));},"local other save hash refused");
   f.Save(hash);Check(f.Saves==1,"local one authorised save");
@@ -1467,12 +1477,9 @@ class C5PlanTests {
   var back=f.Plan(f.Proposal("Title","Before"));f.Apply(back);f.Save(CitaviWritePlans.Hash(back.DocumentElement));
   Check(f.R.Title=="Before"&&f.Saves==2,"local second verified plan restores title");
  }
+ static void Catalogues(){CatalogueTests();MixedCatalogues();Publishers();}
+ static void Policies(){LocalPolicy();CreatePerson();PdfAccess();Retention();LinkOrder();ManualEditBetweenSteps();}
  static void ParentChanges(){
-  LocalPolicy();
-  CreatePerson();
-  PdfAccess();Retention();LinkOrder();ManualEditBetweenSteps();CatalogueTests();MixedCatalogues();Publishers();
-  ParentYears();
-  foreach(var fault in new[]{"none","hash","foreign"})TenStepRollback(fault);
   var f=new Fixture();var p=f.P;var r=f.R;r.ReferenceType=ReferenceType.BookEdited;r.Title="Original";r.Year="2020";
   var child=p.References.Add(ReferenceType.Contribution);child.Title="Article";child.ParentReference=r;
   var other=p.References.Add(ReferenceType.Contribution);other.Title="Other";other.ParentReference=r;
@@ -1506,32 +1513,609 @@ class C5PlanTests {
   target["Title"].InnerText="Unplanned child title";
   RejectWith(delegate{CitaviWritePlans.VerifyCheckpointDiff(p,single.DocumentElement,source,current.DocumentElement,reply,runtime);},child.Id.ToString(),"child content still protected");
  }
- static readonly Tuple<string,Action>[] TestGroups=new[]{
-  Tuple.Create("ParentChanges",(Action)ParentChanges),
-  Tuple.Create("TypeChanges",(Action)TypeChanges),
-  Tuple.Create("ReopenAndImport",(Action)ReopenAndImport),
-  Tuple.Create("Run",(Action)Run),
-  Tuple.Create("Dispatcher",(Action)Dispatcher),
-  Tuple.Create("ConfigurableLimitsAndRelations",(Action)ConfigurableLimitsAndRelations),
-  Tuple.Create("Rc2Regressions",(Action)Rc2Regressions),
-  Tuple.Create("Rc3Regressions",(Action)Rc3Regressions),
-  Tuple.Create("Rc7Regressions",(Action)Rc7Regressions),
-  Tuple.Create("Rc8Regressions",(Action)Rc8Regressions),
-  Tuple.Create("Rc9Regressions",(Action)Rc9Regressions),
-  Tuple.Create("Rc10Regressions",(Action)Rc10Regressions),
-  Tuple.Create("Rc11Regressions",(Action)Rc11Regressions),
-  Tuple.Create("Rc12Regressions",(Action)Rc12Regressions),
-  Tuple.Create("Rc13Regressions",(Action)Rc13Regressions),
-  Tuple.Create("Rc14Regressions",(Action)Rc14Regressions),
-  Tuple.Create("Rc15Regressions",(Action)Rc15Regressions),
-  Tuple.Create("Rc16Regressions",(Action)Rc16Regressions),
-  Tuple.Create("Rc17Regressions",(Action)Rc17Regressions),
-  Tuple.Create("Rc18Regressions",(Action)Rc18Regressions),
-  Tuple.Create("Rc19Regressions",(Action)Rc19Regressions),
-  Tuple.Create("Rc20Regressions",(Action)Rc20Regressions),
-  Tuple.Create("V0611",(Action)V0611),
+ // Findings of the 1.0.0 review. Every plan runs through the dispatcher like a request of the adapter.
+ // Set only by the tests of the question itself. Every other test applies without a window.
+ static WriteApproval answer;static Action between=delegate{};
+ static XmlElement Send(Fixture f,string operation,XmlElement payload,string hash,string seconds=null,bool direct=false,string undo=null){
+  string id=Guid.NewGuid().ToString("N");var doc=Doc("<command/>");var c=doc.DocumentElement;
+  foreach(var pair in new[]{new[]{"operation",operation},new[]{"requestId",id},new[]{"session",new string('b',32)},new[]{"projectKey",f.P.Key},new[]{"projectPath","cloud:synthetic"},new[]{"projectName",CitaviMacro.AllowedName},new[]{"projectType",CitaviMacro.AllowedProjectType},new[]{"expiresUtc",DateTime.UtcNow.AddSeconds(30).ToString("o")}})c.SetAttribute(pair[0],pair[1]);
+  if(payload!=null){if(payload.Name=="bundle"){foreach(XmlElement e in payload.SelectNodes("*"))c.AppendChild(CitaviWritePlans.CopyElement(doc,e));}else c.AppendChild(CitaviWritePlans.CopyElement(doc,payload));}
+  if(hash!=null)c.SetAttribute("planSha256",hash);if(seconds!=null)c.SetAttribute("decisionSeconds",seconds);if(undo!=null)c.SetAttribute("undoRequestId",undo);
+  if(operation=="rebaseline-write-state"&&payload.HasAttribute("clear"))c.SetAttribute("clearPermanentSaveBlock","true");
+  string file=Path.Combine(f.Session,id+".request.xml");CitaviMacro.AtomicSave(doc,file);
+  CitaviMacro.ProcessRequestCoreAsync(f.P,file,f.Session,new string('b',32),f.P.Key,"cloud:synthetic",true,delegate{between();},delegate{f.Saves++;return Task.FromResult(true);},f.Directory,f.Directory,null,direct?null:f.Safety,!direct,!direct,false,null,null,null,null,null,null,null,answer).GetAwaiter().GetResult();
+  return CitaviMacro.LoadXml(Path.Combine(f.Session,id+".response.xml")).DocumentElement;
+ }
+ // Returns the first refused reply, otherwise the reply to apply after a successful save.
+ static XmlElement Go(Fixture f,string proposal,bool save=true){
+  var prep=Send(f,"prepare-write-plan",Doc(proposal).DocumentElement,null);if(prep.GetAttribute("ok")!="true")return prep;
+  var plan=CitaviMacro.LoadXml(prep.GetAttribute("planFile"));var bundle=Doc("<bundle/>").DocumentElement;
+  bundle.AppendChild(CitaviWritePlans.CopyElement(bundle.OwnerDocument,plan.DocumentElement));bundle.AppendChild(bundle.OwnerDocument.ImportNode(f.Evidence(plan),true));
+  var applied=Send(f,"apply-write-plan",bundle,prep.GetAttribute("planSha256"));if(applied.GetAttribute("ok")!="true"||!save)return applied;
+  var saved=Send(f,"save",null,prep.GetAttribute("planSha256"));return saved.GetAttribute("ok")=="true"?applied:saved;
+ }
+ static XmlElement Undo(Fixture f,string operation,XmlElement forward){return Go(f,"<proposal operation='"+operation+"' undoRequestId='"+forward.GetAttribute("nativeRequestId")+"'/>");}
+ // Same steps as rebaseline_write_state after a manual change in Citavi.
+ static void Rebaseline(Fixture f){
+  var snapshot=f.Snapshot();
+  var evidence=f.Evidence(Doc("<writePlan><before>"+snapshot.DocumentElement.OuterXml+"</before></writePlan>"),snapshot,f.MakeArchive("reb-"+Guid.NewGuid().ToString("N").Substring(0,6)+".ctv6archive",null,null,false,snapshot.DocumentElement));
+  var command=Doc("<command operation='rebaseline-write-state'/>").DocumentElement;command.AppendChild(command.OwnerDocument.ImportNode(evidence,true));
+  CitaviWritePlans.Rebaseline(f.P,command,Doc("<result/>").DocumentElement,f.Safety,true,"cloud:synthetic",snapshot,Path.GetDirectoryName(f.Session));
+ }
+ static void N1NumberingType(){
+  foreach(var type in new[]{SwissAcademic.NumberingType.Page,SwissAcademic.NumberingType.Margin,SwissAcademic.NumberingType.Column,SwissAcademic.NumberingType.Paragraph}){
+   var f=new Fixture();var old=((SwissAcademic.PageRange)"12-15").Update(type);f.R.PageRange=old;
+   var quote=new KnowledgeItem(f.R,QuotationType.DirectQuotation);f.R.Quotations.Add(quote);quote.Text="Synthetic";quote.PageRange=old;
+   foreach(string value in type==SwissAcademic.NumberingType.Margin?new[]{"13","XII",""}:new[]{"13"}){
+    var title=Go(f,"<proposal operation='apply-batch'><change id='"+f.R.Id+"' field='PageRange'><value>"+value+"</value></change></proposal>");
+    Check(title.GetAttribute("ok")=="true"&&(f.R.PageRange.OriginalString??"")==value&&f.R.PageRange.NumberingType==type,"N1 title keeps "+type+" for '"+value+"' "+title.InnerText);
+    var back=Undo(f,"undo",title);
+    Check(back.GetAttribute("ok")=="true"&&f.R.PageRange==old&&f.R.PageRange.NumberingType==type,"N1 title undo restores "+type+" after '"+value+"' "+back.InnerText);
+    var item=Go(f,"<proposal operation='update-knowledge-item'><update id='"+quote.Id+"'><expectedPageRange>12-15</expectedPageRange><pageRange>"+value+"</pageRange></update></proposal>");
+    Check(item.GetAttribute("ok")=="true"&&(quote.PageRange.OriginalString??"")==value&&quote.PageRange.NumberingType==type,"N1 quotation keeps "+type+" for '"+value+"' "+item.InnerText);
+    back=Undo(f,"undo-knowledge",item);
+    Check(back.GetAttribute("ok")=="true"&&quote.PageRange==old&&quote.PageRange.NumberingType==type,"N1 quotation undo restores "+type+" after '"+value+"' "+back.InnerText);
+   }
+   var both=Go(f,"<proposal operation='composite-plan'><step operation='apply-batch'><change id='"+f.R.Id+"' field='PageRange'><value>20</value></change></step><step operation='apply-batch'><change id='"+f.R.Id+"' field='Year'><value>2021</value></change></step></proposal>");
+   Check(both.GetAttribute("ok")=="true"&&f.R.PageRange.NumberingType==type,"N1 composite keeps "+type+" "+both.InnerText);
+   var undone=Undo(f,"undo-composite",both);
+   Check(undone.GetAttribute("ok")=="true"&&f.R.PageRange==old&&f.R.PageRange.NumberingType==type,"N1 composite undo restores "+type+" "+undone.InnerText);
+  }
+ }
+ static void N2FailedComposite(){
+  Func<string,string,string> keyword=(reference,id)=>"<step operation='assign-keywords'><assignment referenceId='"+reference+"' expectedIds='' targetIds='"+id+"'/></step>";
+  foreach(bool withImport in new[]{false,true}){
+   var f=new Fixture();var first=f.P.Keywords.Add("K1");var second=f.P.Keywords.Add("K2");string year=f.R.Year,before=CloudWriteSafety.SnapshotHash(f.Snapshot().DocumentElement);
+   string import=withImport?"<step operation='import-record'><record type='Book' metadataOnly='true'><field name='Title'>N2 import</field></record></step>":"";
+   // The third keyword step still expects the state before the second one and is refused.
+   var reply=Go(f,"<proposal operation='composite-plan'>"+import+"<step operation='apply-batch'><change id='"+f.R.Id+"' field='Year'><value>2021</value></change></step>"+keyword(f.R.Id.ToString(),first.Id.ToString())+keyword(f.R.Id.ToString(),second.Id.ToString())+"</proposal>");
+   Check(reply.GetAttribute("ok")=="false","N2 last step refused");
+   Check(f.R.Year==year&&f.R.Keywords.Count==0&&!f.P.References.Any(x=>x.Title=="N2 import"),"N2 earlier steps taken back, import="+withImport+" year="+f.R.Year+" keywords="+f.R.Keywords.Count+" "+reply.InnerText);
+   Check(reply.GetAttribute("compositeRollback")=="verified","N2 rollback verified, import="+withImport+" "+reply.OuterXml);
+   Check(!f.Safety.PermanentSaveBlocked,"N2 no permanent lock, import="+withImport);
+  }
+ }
+ // The identity names the Citavi process and, after the last colon, the bridge window.
+ static void N3Restart(Fixture f,string identity){f.Safety=new CloudWriteSafety(Path.Combine(f.Directory,"safety"),f.P.Key,"cloud:synthetic",identity);}
+ static string Message(Action a){try{a();return "";}catch(Exception e){return e.GetBaseException().Message;}}
+ // Only the export differs. A real edit would also leave a new modification stamp behind.
+ static void Difference(XmlDocument snapshot){snapshot.SelectSingleNode("//References/Reference/Title").InnerText+=" (edited)";}
+ static void N3UnsavedPlan(){
+  foreach(string scenario in new[]{"crash-before-save","crash-during-apply","crash-during-save","save-failed"}){
+   var f=new Fixture();N3Restart(f,"1:start:first");var plan=f.Plan();string hash=CitaviWritePlans.Hash(plan.DocumentElement);
+   if(scenario=="crash-during-apply"){f.Apply(plan);f.Save(hash);plan=f.Plan(f.Proposal("Year","2020"));f.Safety.StoreAttempt(plan.DocumentElement,f.Evidence(plan),CitaviWritePlans.Hash(plan.DocumentElement));}
+   else f.Apply(plan);
+   if(scenario=="crash-during-save")f.Safety.MarkSaveAttempt(hash);
+   if(scenario=="save-failed"){f.FailSave=true;Reject(delegate{f.Save(hash);},"N3 save fails");f.FailSave=false;}
+   f.R.Title="Before";f.R.Subtitle="Changed while the bridge was closed";N3Restart(f,"2:start:second");
+   Check(!f.Safety.PermanentSaveBlocked&&f.Safety.ComparisonRequired,"N3 restart needs a comparison after "+scenario);
+   RejectWith(delegate{f.Apply(f.Plan(f.Proposal("Year","2021")));},"","N3 no plan before the new baseline after "+scenario);
+   RejectWith(delegate{f.Safety.Compare(f.Snapshot());},"PLANABWEICHUNG","N3 comparison reports the difference after "+scenario);
+   string again=Message(delegate{Rebaseline(f);});
+   Check(again=="","N3 verified archive sets a new baseline after "+scenario+" "+again);
+   again=Message(delegate{f.Apply(f.Plan(f.Proposal("Year","2021")));});
+   Check(again==""&&f.R.Year=="2021","N3 next plan works after "+scenario+" "+again);
+  }
+  // The open plan stays protected while its Citavi process still runs, also in a new bridge window.
+  foreach(bool newWindow in new[]{false,true}){
+   var f=new Fixture();N3Restart(f,"1:start:first");var plan=f.Plan();f.Apply(plan);f.AfterExport=Difference;
+   if(newWindow)N3Restart(f,"1:start:second");
+   RejectWith(delegate{f.Safety.Compare(f.Snapshot());},"PLANABWEICHUNG","N3 difference in the running process, new window="+newWindow);
+   RejectWith(delegate{Rebaseline(f);},"Neuabgleich nur nach","N3 open plan is not replaced in the running process, new window="+newWindow);
+   f.AfterExport=null;f.Safety.Compare(f.Snapshot());f.Save(CitaviWritePlans.Hash(plan.DocumentElement));
+   Check(f.Saves==1,"N3 open plan can still be saved, new window="+newWindow);
+  }
+  // After a failed save the changes are still only in memory. A matching comparison in the same process proves nothing about the file.
+  foreach(bool newWindow in new[]{false,true}){
+   var f=new Fixture();N3Restart(f,"1:start:first");var plan=f.Plan();f.Apply(plan);f.FailSave=true;
+   Reject(delegate{f.Save(CitaviWritePlans.Hash(plan.DocumentElement));},"N3 save fails in the running process");f.FailSave=false;
+   if(newWindow)N3Restart(f,"1:start:second");
+   Message(delegate{f.Safety.Compare(f.Snapshot());});
+   Check(f.Safety.SavePending,"N3 a comparison does not settle a failed save in the running process, new window="+newWindow);
+   RejectWith(delegate{f.Apply(f.Plan(f.Proposal("Year","2021")));},"","N3 no new plan after a failed save in the running process, new window="+newWindow);
+   RejectWith(delegate{Rebaseline(f);},"Neuabgleich nur nach","N3 no new baseline after a failed save in the running process, new window="+newWindow);
+  }
+  // A passing difference after a restart does not cost the plan: it can still be compared and saved.
+  var late=new Fixture();N3Restart(late,"1:start:first");var latePlan=late.Plan();late.Apply(latePlan);N3Restart(late,"2:start:second");
+  late.AfterExport=Difference;RejectWith(delegate{late.Safety.Compare(late.Snapshot());},"PLANABWEICHUNG","N3 passing difference reported");
+  late.AfterExport=null;late.Safety.Compare(late.Snapshot());RejectWith(delegate{Rebaseline(late);},"Neuabgleich nur nach","N3 confirmed plan is not replaced");
+  late.Save(CitaviWritePlans.Hash(latePlan.DocumentElement));Check(late.Saves==1,"N3 plan saved after a passing difference");
+  // An unsaved import keeps the permanent lock.
+  var import=new Fixture();N3Restart(import,"1:start:first");
+  Check(Go(import,"<proposal operation='import-record'><record type='Book' metadataOnly='true'><field name='Title'>N3 import</field></record></proposal>",false).GetAttribute("ok")=="true","N3 import applied");
+  import.P.References.Remove(import.P.References.First(x=>x.Title=="N3 import"));N3Restart(import,"2:start:second");
+  RejectWith(delegate{import.Safety.Compare(import.Snapshot());},"PLANABWEICHUNG","N3 lost import is reported");
+  Check(import.Safety.PermanentSaveBlocked,"N3 lost import keeps the permanent lock");
+ }
+ // N4 and N5: the undo of an import keeps what was attached later and ignores a mere modification stamp.
+ static void N4N5ImportUndo(){
+  foreach(string change in new[]{"none","stamp","link","link-from-title","task","quotation","title"}){
+   var f=new Fixture();string year=f.R.Year;
+   var applied=Go(f,"<proposal operation='composite-plan'><step operation='import-record'><record type='Book' metadataOnly='true'><field name='Title'>N4 import</field><author last='Muster' first='Eva'/></record></step><step operation='apply-batch'><change id='"+f.R.Id+"' field='Year'><value>2021</value></change></step></proposal>");
+   Check(applied.GetAttribute("ok")=="true","N4 import applied "+applied.InnerText);
+   var title=f.P.References.First(x=>x.Title=="N4 import");
+   Func<string> stamp=delegate{return ((XmlElement)f.Snapshot().SelectSingleNode("//References/Reference[@id='"+title.Id+"']"))["ModifiedOn"].InnerText;};
+   string before=stamp();
+   if(change=="stamp"){System.Threading.Thread.Sleep(1100);title.Subtitle="x";title.Subtitle="";Check(stamp()!=before,"N5 only the stamp moved");}
+   else if(change=="link")f.P.EntityLinks.Add(new EntityLink(f.P){Source=f.R,Target=title,Indication="see also"});
+   else if(change=="link-from-title")f.P.EntityLinks.Add(new EntityLink(f.P){Source=title,Target=f.R,Indication="see also"});
+   else if(change=="task")title.Tasks.Add("Read this");
+   else if(change=="quotation"){var quote=new KnowledgeItem(title,QuotationType.Summary);title.Quotations.Add(quote);quote.Text="Synthetic";}
+   else if(change=="title")title.Subtitle="Edited later";
+   if(change!="none")Rebaseline(f);
+   var undo=Undo(f,"undo-composite",applied);bool expected=change=="none"||change=="stamp";
+   Check((undo.GetAttribute("ok")=="true")==expected,"N4/N5 undo after "+change+": "+undo.InnerText);
+   Check(f.P.References.Any(x=>x.Title=="N4 import")!=expected,"N4/N5 title after "+change);
+   if(expected){Check(f.R.Year==year,"N4/N5 year restored after "+change);continue;}
+   Check(undo.InnerText.Contains("ALTWERTKONFLIKT")&&f.R.Year=="2021","N4 refused before any change after "+change+": "+undo.InnerText);
+   Check(change=="title"||f.P.EntityLinks.Count()+f.P.References.SelectMany(x=>x.Tasks).Count()+title.Quotations.Count==1,"N4 later entry kept after "+change);
+  }
+ }
+ static void N6UndoBeforeTypeChange(){
+  foreach(string first in new[]{"replace-reference-persons","rename-person","set-parent-series","replace-parent-persons","rename-parent-person","rename-moved-role","replace-moved-role"}){
+   foreach(bool foreign in new[]{false,true}){
+    var f=new Fixture();var parent=f.P.References.Add(ReferenceType.BookEdited);parent.Title="Collection";
+    var old=f.P.Persons.Add("Alt","A");var next=f.P.Persons.Add("Neu","B");bool moved=first.EndsWith("moved-role"),onParent=first.Contains("-parent-person");
+    (onParent?parent.Editors:f.R.Authors).Add(old);
+    var series=f.P.SeriesTitles.Add("Series");Func<Reference,string> state=r=>r.ReferenceType.ReferenceTypeId+"|"+(r.ParentReference==null?"":r.ParentReference.Title)+"|"+(r.SeriesTitle==null?"":r.SeriesTitle.Name)+"|"+String.Join(",",r.Authors.Select(a=>a.LastName))+"|"+String.Join(",",r.Editors.Select(a=>a.LastName));
+    string before=state(f.R)+state(parent);
+    string step=first.StartsWith("replace-")?"<step operation='replace-reference-persons'><people operation='replace-reference-persons' maximumAffectedReferences='10' role='"+(onParent?"Editors":"Authors")+"' referenceId='"+(onParent?parent:f.R).Id+"'><person id='"+next.Id+"'/></people></step>":
+     first.StartsWith("rename-")?"<step operation='rename-person'><people operation='rename-person' maximumAffectedReferences='10' personId='"+old.Id+"' LastName='Anders' FirstName='A'/></step>":
+     "<step operation='set-reference-series'><relations operation='set-reference-series' maximumAffectedReferences='10' referenceId='"+(first=="set-parent-series"?parent:f.R).Id+"' seriesTitleId='"+series.Id+"'/></step>";
+    var applied=Go(f,"<proposal operation='composite-plan'>"+step+"<step operation='change-reference-type'><relations operation='change-reference-type' maximumAffectedReferences='10'><typeChange referenceId='"+f.R.Id+"' expectedType='Book' "+(moved?"targetType='BookEdited' Authors='' Editors='"+(first=="replace-moved-role"?next:old).Id+"'":"targetType='Contribution' parentReferenceId='"+parent.Id+"'")+"/></relations></step></proposal>");
+    Check(applied.GetAttribute("ok")=="true"&&(moved?f.R.Editors.Count==1&&f.R.Authors.Count==0:f.R.ParentReference==parent),"N6 applied "+first+" "+applied.InnerText);
+    if(foreign){if(moved)f.R.Editors.Add(first=="replace-moved-role"?old:next);else f.R.ReferenceType=ReferenceType.Book;Rebaseline(f);}
+    var undo=Undo(f,"undo-composite",applied);
+    if(foreign)Check(undo.GetAttribute("ok")=="false"&&undo.InnerText.Contains("ALTWERTKONFLIKT"),"N6 foreign type change still refused after "+first+" "+undo.InnerText);
+    else Check(undo.GetAttribute("ok")=="true"&&state(f.R)+state(parent)==before,"N6 undo restores everything after "+first+" "+undo.InnerText+" "+state(f.R)+state(parent));
+   }
+  }
+ }
+ static void N7ThoughtPageRange(){
+  var f=new Fixture();
+  var reply=Go(f,"<proposal operation='create-knowledge-item'><item kind='thought' pageRange='12'><text>N7 thought</text></item></proposal>");
+  Check(reply.GetAttribute("ok")=="false"&&reply.GetAttribute("state")==""&&reply.InnerText.Contains("pageRange")&&!f.P.Thoughts.Any(),"N7 refused while preparing: "+reply.InnerText);
+  reply=Go(f,"<proposal operation='create-knowledge-item'><item kind='thought'><text>N7 thought</text></item></proposal>");
+  Check(reply.GetAttribute("ok")=="true"&&f.P.Thoughts.Count()==1,"N7 thought without page range "+reply.InnerText);
+ }
+ static void N8DueDate(){
+  Func<string,string> task=due=>"<proposal operation='add-task'><task name='N8' importance='Middle' state='NotStarted'"+(due==""?"":" dueDate='"+due+"'")+"/></proposal>";
+  foreach(string due in new[]{"03.04.2026","13.04.2026","04/03/2026","2026-4-3","2026-04-03T10:00:00","2026-02-30","morgen"}){
+   var f=new Fixture();var reply=Go(f,task(due));
+   Check(reply.GetAttribute("ok")=="false"&&reply.InnerText.Contains("JJJJ-MM-TT")&&!f.P.Tasks.Any(),"N8 refused "+due+": "+reply.InnerText);
+  }
+  foreach(string due in new[]{"2026-04-03",""}){
+   var f=new Fixture();var reply=Go(f,task(due));
+   Check(reply.GetAttribute("ok")=="true"&&f.P.Tasks.Count()==1,"N8 task with due date '"+due+"' "+reply.InnerText);
+  }
+  // The comparison after writing covers the due date.
+  foreach(bool wrong in new[]{false,true}){
+   var f=new Fixture();var plan=f.Plan(Doc(task("2026-04-03")).DocumentElement);
+   if(wrong)f.AfterExport=delegate(XmlDocument snapshot){var due=snapshot.SelectSingleNode("//TaskItems/TaskItem/DueDate");if(due!=null)due.InnerText="2026-03-04T00:00:00";};
+   Func<XmlElement,Task<XmlElement>> native=delegate(XmlElement child){var reply=Doc("<result ok='true'/>").DocumentElement;CitaviOrganizeStyle.AddTasks(f.P,child,reply,true,Path.Combine(f.Session,child.GetAttribute("requestId")+".organize.xml"),delegate{},10);return Task.FromResult(reply);};
+   string error=Message(delegate{f.Apply(plan,null,true,native);});
+   Check(wrong?error.Contains("Faelligkeit"):error=="","N8 comparison sees the due date, wrong="+wrong+" "+error);
+  }
+ }
+ static void N9UndoNewSeries(){
+  foreach(bool composite in new[]{false,true})foreach(string later in new[]{"","used","edited"}){
+   var f=new Fixture();f.P.SeriesTitles.Add("Other series");
+   string relation="<relations operation='set-reference-series' maximumAffectedReferences='10' referenceId='"+f.R.Id+"' seriesTitleName='N9 series'/>";
+   var applied=Go(f,composite?"<proposal operation='composite-plan'><step operation='set-reference-series'>"+relation+"</step><step operation='apply-batch'><change id='"+f.R.Id+"' field='Year'><value>2021</value></change></step></proposal>":"<proposal operation='set-reference-series'>"+relation+"</proposal>");
+   Check(applied.GetAttribute("ok")=="true"&&f.P.SeriesTitles.Count()==2,"N9 series created "+applied.InnerText);
+   var series=f.R.SeriesTitle;
+   if(later=="used"){var other=f.P.References.Add(ReferenceType.Book);other.Title="Other";other.SeriesTitle=series;}
+   if(later=="edited")series.Notes="My note";
+   if(later!="")Rebaseline(f);
+   var undo=Undo(f,composite?"undo-composite":"undo-relations",applied);string label=" composite="+composite+" later="+later+" "+undo.InnerText;
+   Check(undo.GetAttribute("ok")=="true"&&f.R.SeriesTitle==null,"N9 undo"+label);
+   Check(f.P.SeriesTitles.Any(x=>x.Id==series.Id)==(later!=""),"N9 only the unused new series is removed"+label);
+   Check(undo.GetAttribute(composite?"remainingSeriesTitleIds":"remainingSeriesTitleId")==(later==""?"":series.Id.ToString()),"N9 the reply names a remaining series"+label);
+   Check(undo.GetAttribute(composite?"removedSeriesTitleIds":"removedSeriesTitleId")==(later==""?series.Id.ToString():""),"N9 the reply names a removed series"+label);
+   Check(f.P.SeriesTitles.Any(x=>x.Name=="Other series"),"N9 other series untouched"+label);
+  }
+  // Permission withdrawn once or for good at any point: no half undo that the journal calls applied.
+  foreach(bool once in new[]{true,false})for(int allowed=0;;allowed++){
+   var f=new Fixture();
+   var applied=Go(f,"<proposal operation='set-reference-series'><relations operation='set-reference-series' maximumAffectedReferences='10' referenceId='"+f.R.Id+"' seriesTitleName='N9 series'/></proposal>");
+   var series=f.R.SeriesTitle;var command=(XmlElement)f.Plan(Doc("<proposal operation='undo-relations' undoRequestId='"+applied.GetAttribute("nativeRequestId")+"'/>").DocumentElement).DocumentElement["command"];
+   string journal=Path.Combine(f.Session,Guid.NewGuid().ToString("N")+".relations.xml");int calls=0;var reply=Doc("<result/>").DocumentElement;
+   string error=Message(delegate{CitaviRelations.Undo(f.P,command,reply,true,f.Session,journal,"cloud:synthetic",delegate{int call=calls++;if(once?call==allowed:call>=allowed)throw new InvalidOperationException("N9 permission withdrawn");});});
+   if(error==""){Check(allowed>=3&&f.R.SeriesTitle==null&&!f.P.SeriesTitles.Any(),"N9 undo with permission, once="+once);break;}
+   string state=File.Exists(journal)?CitaviMacro.LoadXml(journal).DocumentElement.GetAttribute("state"):"",label=" after "+allowed+" permitted calls, once="+once+" state="+state+" "+error;
+   Check(f.P.SeriesTitles.Contains(series)&&state!="applied"&&reply.GetAttribute("removedSeriesTitleId")=="","N9 no undo is claimed"+label);
+   if(once)Check(f.R.SeriesTitle==series,"N9 the title keeps its series"+label);
+  }
+ }
+ static void N10StaleArchive(){
+  var f=new Fixture();var p=f.P;
+  Person a=new Person(p,"Ada","Alpha"),b=new Person(p,"Bob","Beta");p.Persons.Add(a);p.Persons.Add(b);f.R.Authors.Add(a);f.R.Authors.Add(b);
+  var verify=typeof(CitaviWritePlans).GetMethod("VerifySqliteArchiveContent",BindingFlags.Static|BindingFlags.NonPublic);
+  Func<XmlElement,XmlElement,string> compare=delegate(XmlElement archive,XmlElement current){
+   System.Collections.Generic.List<Tuple<string,byte[]>> attachments;var db=BuildRealSqliteDbBytes(archive,out attachments);
+   try{verify.Invoke(null,new object[]{db,current,null,new System.Collections.Generic.Dictionary<string,Tuple<long,string>>(),null});return "";}
+   catch(TargetInvocationException e){return e.InnerException.Message;}
+  };
+  var changes=new System.Collections.Generic.Dictionary<string,Action>{
+   {"ShortTitle",delegate{f.R.ShortTitleUpdateType=UpdateType.Manual;f.R.ShortTitle="N10";}},{"Abstract",delegate{f.R.Abstract.Text="N10\r\nsecond line";}},
+   {"TableOfContents",delegate{f.R.TableOfContents.Text="N10";}},{"Evaluation",delegate{f.R.Evaluation.Text="N10";}},{"Notes",delegate{f.R.Notes="N10";}},
+   {"CustomField1",delegate{f.R.CustomField1="N10";}},{"CustomField9",delegate{f.R.CustomField9="N10";}},
+   {"middle name",delegate{a.MiddleName="N10";}},{"prefix",delegate{a.Prefix="von";}},{"suffix",delegate{a.Suffix="jun.";}},
+   {"author order",delegate{f.R.Authors.Clear();f.R.Authors.Add(b);f.R.Authors.Add(a);}},{"author removed",delegate{f.R.Authors.Remove(a);}},
+   {"editor added",delegate{f.R.Editors.Add(a);}},{"organization added",delegate{f.R.Organizations.Add(b);}},
+   {"translator added",delegate{f.R.Translators.Add(b);}},{"translator order",delegate{f.R.Translators.Clear();f.R.Translators.Add(a);f.R.Translators.Add(b);}},
+   {"person title",delegate{a.Title="Dr.";}},{"person abbreviation",delegate{a.Abbreviation="AA";}},{"sorting name",delegate{a.LastNameForSorting="Zeta";}},
+   {"person notes",delegate{a.Notes="N10\r\nsecond line";}},{"sex",delegate{a.Sex=SwissAcademic.Sex.Female;}},{"organization",delegate{b.Sex=SwissAcademic.Sex.Neutral;}}
+  };
+  foreach(var change in changes){
+   var before=f.Snapshot().DocumentElement;change.Value();var after=f.Snapshot().DocumentElement;
+   string same=compare(after,after),stale=compare(before,after);
+   Check(same=="","N10 current archive accepted after "+change.Key+" "+same);
+   Check(stale.Contains("Snapshot ab")||stale.Contains("abweichende Anzahl"),"N10 archive from before refused after "+change.Key+" "+stale);
+  }
+ }
+ static void N16FieldBeforeTypeChange(){
+  // A step that fills or clears a field hidden by the new type would always fail while applying, so it is refused before.
+  foreach(string first in new[]{"periodical","clear-periodical","periodical-from-step","publisher","same-publisher","year","title","after"}){
+   var f=new Fixture();f.R.ReferenceType=ReferenceType.JournalArticle;var magazine=f.P.Periodicals.Add("N16 magazine");
+   if(first=="clear-periodical")f.R.Periodical=magazine;
+   if(first=="same-publisher")f.R.Publishers.Add(f.P.Publishers.Add("N16 old"));
+   string id=f.R.Id.ToString(),periodical="<step operation='set-reference-periodical'><relations operation='set-reference-periodical' maximumAffectedReferences='10' referenceId='"+id+"' ";
+   string change="<step operation='change-reference-type'><relations operation='change-reference-type' maximumAffectedReferences='10'><typeChange referenceId='"+id+"' expectedType='JournalArticle' targetType='UnpublishedWork'/></relations></step>";
+   string step=first=="periodical-from-step"?"<step operation='create-periodical'><relations operation='create-periodical' maximumAffectedReferences='10'><item Name='N16 new'/></relations></step>"+periodical.Replace(" maximumAffectedReferences='10'","")+"periodicalFromStep='1'/></step>":
+    first=="year"||first=="title"?"<step operation='apply-batch'><change id='"+id+"' field='"+(first=="year"?"Year":"Title")+"'><value>2024</value></change></step>":
+    first.EndsWith("publisher")?"<step operation='set-publishers'><relations operation='set-publishers'><item id='"+id+"' value='N16 publisher'/></relations></step>":
+    periodical+"periodicalId='"+(first=="clear-periodical"?"":magazine.Id.ToString())+"'/></step>";
+   bool refused=first!="title"&&first!="after"&&first!="same-publisher";
+   var reply=Go(f,"<proposal operation='composite-plan'>"+(first=="after"?change+step:step+change)+"</proposal>");
+   if(refused)Check(reply.GetAttribute("ok")=="false"&&reply.GetAttribute("state")==""&&reply.InnerText.Contains("getrennt")&&f.R.ReferenceType==ReferenceType.JournalArticle,"N16 refused while preparing "+first+" "+reply.InnerText);
+   else Check(reply.GetAttribute("ok")=="true"&&f.R.ReferenceType==ReferenceType.UnpublishedWork,"N16 still possible "+first+" "+reply.InnerText);
+  }
+ }
+ static void N18CrashBetweenSafetyFiles(){
+  foreach(string step in new[]{"next-plan","rebaseline","clear-permanent-lock"}){
+   foreach(string damage in new[]{"none","previous-changed","previous-missing","same-plan-changed"}){
+    var f=new Fixture();N3Restart(f,"1:start:first");var plan=f.Plan();f.Apply(plan);f.Save(CitaviWritePlans.Hash(plan.DocumentElement));
+    string dir=Path.Combine(f.Directory,"safety"),state=Path.Combine(dir,"cloud-write-safety.xml"),file=Path.Combine(dir,"safety-plan.xml");
+    if(step=="clear-permanent-lock")f.Safety.BlockUpload("synthetic");
+    string planId=f.Safety.PlanId;byte[] oldState=File.ReadAllBytes(state),oldPlan=File.ReadAllBytes(file);bool permanent=f.Safety.PermanentSaveBlocked;
+    if(step=="next-plan")f.Apply(f.Plan(f.Proposal("Year","2021")));
+    else if(step=="rebaseline"){f.R.Subtitle="Edited in Citavi";Rebaseline(f);}
+    else{var snapshot=f.Snapshot();var next=Doc("<comparisonPlan id='"+Guid.NewGuid().ToString("N")+"' projectKey='"+f.P.Key+"' projectPath='cloud:synthetic'>"+snapshot.DocumentElement.OuterXml+"</comparisonPlan>");f.Safety.ClearPermanentSaveBlockAndRebaseline(next,CitaviWritePlans.Hash(next.DocumentElement));}
+    string previous=Path.Combine(dir,"safety-plan-replaced.xml"),label=" "+step+", "+damage;
+    Check(File.Exists(previous)&&CitaviMacro.LoadXml(file).DocumentElement.GetAttribute("id")!=planId,"N18 plan replaced"+label);
+    File.WriteAllBytes(state,oldState); // The process ended before the state was written.
+    if(damage=="previous-changed")File.AppendAllText(previous," ");
+    if(damage=="previous-missing")File.Delete(previous);
+    if(damage=="same-plan-changed"){var same=CitaviMacro.LoadXml(previous);same.DocumentElement.SetAttribute("note","x");CitaviMacro.AtomicSave(same,file);}
+    string error=Message(delegate{N3Restart(f,"2:start:second");});
+    if(damage!="none"){Check(error.Contains("nur Lesen erlaubt"),"N18 still read only"+label+" "+error);continue;}
+    Check(error==""&&f.Safety.PlanId==planId&&File.ReadAllBytes(file).SequenceEqual(oldPlan),"N18 previous plan restored"+label+" "+error);
+    Check(f.Safety.ComparisonRequired&&f.Safety.PermanentSaveBlocked==permanent,"N18 restored state keeps every lock"+label);
+    if(!permanent)RejectWith(delegate{f.Safety.Compare(f.Snapshot());},step=="next-plan"||step=="rebaseline"?"PLANABWEICHUNG":"","N18 the comparison still finds the difference"+label);
+   }
+  }
+ }
+ // An imported title must not count twice when the already applied plan is saved.
+ static void N19LimitAtSave(){
+  foreach(int limit in new[]{2,1}){
+   var f=new Fixture();var author=f.P.Persons.Add("Muster","Eva");f.R.Authors.Add(author);
+   CitaviWritePlans.MaxAffectedReferencesOverride=limit;
+   try{
+    var reply=Go(f,"<proposal operation='composite-plan'><step operation='import-record'><record type='Book' metadataOnly='true'><field name='Title'>N19 import</field><author last='Muster' first='Eva'/></record></step><step operation='rename-person'><people operation='rename-person' maximumAffectedReferences='"+limit+"' personId='"+author.Id+"' LastName='Muster' FirstName='Eva Maria'/></step></proposal>");
+    if(limit==1){Check(reply.GetAttribute("ok")=="false"&&reply.InnerText.Contains("MaxAffectedReferences")&&f.P.References.Count==1,"N19 the limit still applies while preparing "+reply.InnerText);continue;}
+    Check(reply.GetAttribute("ok")=="true"&&f.Saves==1&&author.FirstName=="Eva Maria"&&f.P.References.Last().Authors.Single()==author,"N19 plan at the limit can be saved "+reply.InnerText);
+   }finally{CitaviWritePlans.MaxAffectedReferencesOverride=null;}
+  }
+ }
+ static void N14ImportLeavesEntities(){
+  foreach(string known in new[]{"none","author"}){
+   var f=new Fixture();if(known=="author")f.P.Persons.Add("Muster","Eva");
+   var applied=Go(f,"<proposal operation='composite-plan'><step operation='import-record'><record type='Book' metadataOnly='true'><field name='Title'>N14 import</field><author last='Muster' first='Eva'/><publisher>N14 Verlag</publisher></record></step><step operation='apply-batch'><change id='"+f.R.Id+"' field='Year'><value>2021</value></change></step></proposal>");
+   Check(applied.GetAttribute("ok")=="true","N14 import applied "+applied.InnerText);
+   var undo=Undo(f,"undo-composite",applied);Check(undo.GetAttribute("ok")=="true"&&!f.P.References.Any(x=>x.Title=="N14 import"),"N14 undo "+undo.InnerText);
+   var expected=f.P.Publishers.Select(x=>"Publishers:"+x.Id).ToList();if(known=="none")expected.Insert(0,"Persons:"+f.P.Persons.Single().Id);
+   Check(f.P.Publishers.Count==1&&undo.GetAttribute("remainingImportedEntities")==String.Join(",",expected),"N14 the reply names what the import left behind, known="+known+": "+undo.GetAttribute("remainingImportedEntities"));
+  }
+ }
+ static void N21ProtectedPeriodical(){
+  foreach(bool source in new[]{true,false}){
+   var f=new Fixture();f.R.ReferenceType=ReferenceType.JournalArticle;var a=f.P.Periodicals.Add("N21 A");var b=f.P.Periodicals.Add("N21 B");f.R.Periodical=a;
+   string merge="<proposal operation='merge-periodicals'><relations operation='merge-periodicals' maximumAffectedReferences='10' sourceId='"+a.Id+"' targetId='"+b.Id+"'/></proposal>";
+   (source?a:b).Protected=true;var refused=Go(f,merge);
+   Check(refused.GetAttribute("ok")=="false"&&refused.InnerText.Contains("Zeitschrift")&&f.R.Periodical==a,"N21 protected periodical refused, source="+source+" "+refused.InnerText);
+   (source?a:b).Protected=false;var merged=Go(f,merge);
+   Check(merged.GetAttribute("ok")=="true"&&f.R.Periodical==b,"N21 same merge without protection "+merged.InnerText);
+  }
+ }
+ // ---- R1: the question in the window before every change ----
+ static List<string> shown=new List<string>();static List<int> thinking=new List<int>();
+ static void Answering(Func<PlanView,bool> say,Action test){
+  shown.Clear();thinking.Clear();
+  answer=new WriteApproval(delegate(PlanView v,int s){shown.Add(v.Title+"\n"+v.Subject+"\n"+v.Text());thinking.Add(s);return Task.FromResult(say(v));});
+  try{test();}finally{answer=null;between=delegate{};}
+ }
+ static bool Declined(XmlElement r){return r.GetAttribute("ok")=="false"&&r.GetAttribute("errorCode")=="user-declined"&&r.GetAttribute("mutationAttempted")=="false"&&r.GetAttribute("failurePhase")=="before-mutation"&&r.InnerText.Contains("Nicht bestätigt");}
+ static XmlElement Change(Fixture f,string field,string value){return Doc("<proposal operation='apply-batch'><change id='"+f.R.Id+"' field='"+field+"'><value>"+value+"</value></change></proposal>").DocumentElement;}
+ static void R1Decline(){
+  // The very first plan binds the comparison. A no must not even do that.
+  foreach(bool first in new[]{true,false}){
+   var f=new Fixture();if(!first)Go(f,Change(f,"Year","2020").OuterXml);
+   string state="",before=CloudWriteSafety.SnapshotHash(f.Snapshot().DocumentElement);int saves=f.Saves;
+   Answering(v=>{state=f.Safety.StateHash;return false;},delegate{
+    var no=Go(f,Change(f,"Title","Changed").OuterXml);
+    Check(Declined(no),"R1 a no is refused before any change, first="+first+" "+no.OuterXml);
+    Check(shown.Count==1&&shown[0].Contains("«Before» → «Changed»"),"R1 the question names the change");
+    Check(f.R.Title=="Before"&&f.Safety.StateHash==state&&!f.Safety.PermanentSaveBlocked&&!f.Safety.SavePending&&f.Saves==saves&&CloudWriteSafety.SnapshotHash(f.Snapshot().DocumentElement)==before,"R1 a no leaves project and safety state untouched, first="+first);
+   });
+   Answering(v=>true,delegate{
+    var yes=Go(f,Change(f,"Title","Changed").OuterXml);
+    Check(yes.GetAttribute("ok")=="true"&&yes.GetAttribute("confirmation")=="user"&&f.R.Title=="Changed"&&shown.Count==1&&thinking[0]==120,"R1 after a no a new plan can be confirmed, first="+first+" "+yes.InnerText);
+   });
+  }
+ }
+ static void R1Meanwhile(){
+  // Somebody changes the project or takes the permission back while the question is open.
+  var f=new Fixture();
+  Answering(v=>{f.R.Year="1999";return true;},delegate{
+   var r=Go(f,Change(f,"Title","Changed").OuterXml);
+   Check(r.GetAttribute("ok")=="false"&&r.GetAttribute("mutationAttempted")=="false"&&r.InnerText.Contains("während der Bestätigung")&&f.R.Title=="Before","R1 a changed project voids the answer "+r.InnerText);
+  });
+  f=new Fixture();
+  Answering(v=>{between=delegate{throw new InvalidOperationException("Schreibfreigabe entzogen");};return true;},delegate{
+   var r=Go(f,Change(f,"Title","Changed").OuterXml);
+   Check(r.GetAttribute("ok")=="false"&&r.GetAttribute("mutationAttempted")=="false"&&r.InnerText.Contains("entzogen")&&f.R.Title=="Before","R1 a withdrawn permission voids the answer "+r.InnerText);
+  });
+  f=new Fixture();
+  Answering(v=>true,delegate{
+   var prep=Send(f,"prepare-write-plan",Change(f,"Title","Changed"),null);Check(shown.Count==0&&prep.GetAttribute("ok")=="true","R1 preparing asks nothing");
+   var bundle=Bundle(f,CitaviMacro.LoadXml(prep.GetAttribute("planFile")));
+   foreach(string s in new[]{"9","121","-1","1e2","x"}){
+    var bad=Send(f,"apply-write-plan",bundle,prep.GetAttribute("planSha256"),s);
+    Check(bad.GetAttribute("ok")=="false"&&shown.Count==0&&f.R.Title=="Before","R1 thinking time '"+s+"' refused");
+   }
+   var good=Send(f,"apply-write-plan",bundle,prep.GetAttribute("planSha256"),"45");Check(good.GetAttribute("ok")=="true"&&thinking.Single()==45,"R1 thinking time of the order "+good.InnerText);
+  });
+ }
+ static XmlElement Bundle(Fixture f,XmlDocument plan,params XmlElement[] following){
+  var b=Doc("<bundle/>").DocumentElement;b.AppendChild(CitaviWritePlans.CopyElement(b.OwnerDocument,plan.DocumentElement));b.AppendChild(b.OwnerDocument.ImportNode(f.Evidence(plan),true));
+  if(following.Length>0){var batch=b.OwnerDocument.CreateElement("importBatch");b.AppendChild(batch);foreach(var x in following)batch.AppendChild(b.OwnerDocument.ImportNode(x,true));}
+  return b;
+ }
+ static XmlElement Import(string title){return Doc("<proposal operation='import-record'><record type='Book' metadataOnly='true'><field name='Title'>"+title+"</field><field name='Year'>2020</field><field name='Notes'>Note of "+title+"</field><author last='Muster' first='Eva'/></record></proposal>").DocumentElement;}
+ static XmlElement ImportNext(Fixture f,XmlElement proposal,params XmlElement[] following){
+  var prep=Send(f,"prepare-write-plan",proposal,null);if(prep.GetAttribute("ok")!="true")throw new Exception(prep.OuterXml);
+  var r=Send(f,"apply-write-plan",Bundle(f,CitaviMacro.LoadXml(prep.GetAttribute("planFile")),following),prep.GetAttribute("planSha256"));
+  if(r.GetAttribute("ok")=="true"){var saved=Send(f,"save",null,prep.GetAttribute("planSha256"));if(saved.GetAttribute("ok")!="true")throw new Exception(saved.OuterXml);}
+  return r;
+ }
+ static void R1ImportBatch(){
+  var f=new Fixture();
+  Answering(v=>true,delegate{
+   var a=ImportNext(f,Import("One"),Import("Two"),Import("Three"));
+   Check(a.GetAttribute("ok")=="true"&&a.GetAttribute("confirmation")=="user"&&answer.Pending,"R1 first import of a batch "+a.InnerText);
+   foreach(string t in new[]{"One","Two","Three"})Check(shown[0].Contains("Neuer Titel «"+t+"»")&&shown[0].Contains("«Note of "+t+"»")&&shown[0].Contains("«Muster, Eva»"),"R1 the batch shows "+t+" completely:\n"+shown[0]);
+   foreach(string t in new[]{"Two","Three"}){var x=ImportNext(f,Import(t));Check(x.GetAttribute("ok")=="true"&&x.GetAttribute("confirmation")=="batch","R1 "+t+" belongs to the answer "+x.OuterXml);}
+   Check(shown.Count==1&&!answer.Pending&&f.P.References.Count==4,"R1 one question for the whole batch");
+   var later=ImportNext(f,Import("Four"));Check(later.GetAttribute("confirmation")=="user"&&shown.Count==2,"R1 the next import asks again");
+  });
+  // Anything that was not shown asks again, and the rest of the batch loses its answer.
+  foreach(string deviation in new[]{"other","swapped","edit","manual","declined"}){
+   var g=new Fixture();bool yes=true;
+   Answering(v=>yes,delegate{
+    ImportNext(g,Import("One"),Import("Two"),Import("Three"));
+    if(deviation=="edit")Go(g,Change(g,"Year","2001").OuterXml);
+    if(deviation=="manual"){g.R.Year="1999";Rebaseline(g);}
+    if(deviation=="declined"){yes=false;var no=Go(g,Change(g,"Year","2001").OuterXml);Check(Declined(no),"R1 a no within a batch "+no.OuterXml);yes=true;}
+    int asked=shown.Count;string next=deviation=="other"?"Foreign":deviation=="swapped"?"Three":"Two";
+    var r=ImportNext(g,Import(next));Check(r.GetAttribute("ok")=="true"&&r.GetAttribute("confirmation")=="user"&&shown.Count==asked+1&&!answer.Pending,"R1 the batch ends on "+deviation+" "+r.OuterXml);
+   });
+  }
+  var h=new Fixture();
+  Answering(v=>true,delegate{
+   var many=Enumerable.Range(0,10).Select(i=>Import("M"+i)).ToArray();
+   foreach(var bad in new[]{many,new[]{Change(h,"Year","2001")},new[]{Doc("<proposal operation='import-record'><record type='Book' metadataOnly='true'><field name='Nonsense'>x</field></record></proposal>").DocumentElement}}){
+    var r=ImportNext(h,Import("One"),bad);Check(r.GetAttribute("ok")=="false"&&r.GetAttribute("mutationAttempted")=="false"&&shown.Count==0&&h.P.References.Count==1,"R1 an invalid batch is refused without a question "+r.InnerText);
+   }
+   var prep=Send(h,"prepare-write-plan",Change(h,"Year","2001"),null);
+   var mixed=Send(h,"apply-write-plan",Bundle(h,CitaviMacro.LoadXml(prep.GetAttribute("planFile")),Import("Hidden")),prep.GetAttribute("planSha256"));
+   Check(mixed.GetAttribute("ok")=="false"&&shown.Count==0,"R1 only an import can start a batch");
+  });
+ }
+ static XmlElement RebaselineOrder(Fixture f,bool clear=false){
+  var snapshot=f.Snapshot();
+  var evidence=f.Evidence(Doc("<writePlan><before>"+snapshot.DocumentElement.OuterXml+"</before></writePlan>"),snapshot,f.MakeArchive("reb-"+Guid.NewGuid().ToString("N").Substring(0,6)+".ctv6archive",null,null,false,snapshot.DocumentElement));
+  var b=Doc("<bundle/>").DocumentElement;if(clear)b.SetAttribute("clear","true");b.AppendChild(b.OwnerDocument.ImportNode(evidence,true));
+  return Send(f,"rebaseline-write-state",b,null);
+ }
+ static void R1Rebaseline(){
+  var f=new Fixture();
+  Answering(v=>true,delegate{var r=RebaselineOrder(f);Check(r.GetAttribute("ok")=="false"&&shown.Count==0,"R1 without an earlier state there is nothing to ask about "+r.InnerText);});
+  Go(f,Change(f,"Year","2020").OuterXml);
+  Answering(v=>false,delegate{var r=RebaselineOrder(f);Check(r.GetAttribute("ok")=="true"&&shown.Count==0,"R1 an unchanged project asks nothing "+r.InnerText);});
+  f.R.Title="By hand";f.P.References.Add(ReferenceType.Book).Title="Added by hand";string state=f.Safety.StateHash;
+  Answering(v=>false,delegate{
+   var r=RebaselineOrder(f);Check(Declined(r)&&f.Safety.StateHash==state,"R1 a no keeps the earlier comparison state "+r.OuterXml);
+   Check(shown.Single().Contains("By hand")&&shown[0].Contains("Added by hand"),"R1 the question names what changed outside:\n"+shown[0]);
+  });
+  Answering(v=>{f.R.Title="Once more";return true;},delegate{var r=RebaselineOrder(f);Check(r.GetAttribute("ok")=="false"&&f.Safety.StateHash==state&&r.InnerText.Contains("während der Bestätigung"),"R1 a change during the question voids it "+r.InnerText);});
+  Answering(v=>true,delegate{var r=RebaselineOrder(f);Check(r.GetAttribute("ok")=="true"&&r.GetAttribute("confirmation")=="user"&&shown.Count==1&&f.Safety.StateHash!=state,"R1 a yes takes the present state "+r.InnerText);});
+  // The lock after an unclear save is never lifted without an answer, even if nothing else changed.
+  f.Safety.BlockUpload("synthetic lock");Check(f.Safety.PermanentSaveBlocked,"R1 lock fixture");state=f.Safety.StateHash;
+  Answering(v=>false,delegate{var r=RebaselineOrder(f,true);Check(Declined(r)&&f.Safety.PermanentSaveBlocked&&f.Safety.StateHash==state&&shown.Single().Contains("Speichersperre aufheben?")&&shown[0].Contains("Keine Abweichungen"),"R1 a no keeps the lock "+r.OuterXml+shown.FirstOrDefault());});
+  Answering(v=>true,delegate{var r=RebaselineOrder(f,true);Check(r.GetAttribute("ok")=="true"&&!f.Safety.PermanentSaveBlocked&&shown.Count==1,"R1 a yes lifts the lock "+r.InnerText);});
+ }
+ static void R1Direct(){
+  // Only the older test copies still accept orders without a plan.
+  var f=new Fixture();
+  var order=Doc("<bundle><change id='"+f.R.Id+"' field='Title'><expected>Before</expected><value>Direct</value></change></bundle>").DocumentElement;
+  Answering(v=>false,delegate{var r=Send(f,"apply-batch",order,null,null,true);Check(Declined(r)&&f.R.Title=="Before"&&shown.Single().Contains("«Before» → «Direct»"),"R1 direct order declined "+r.OuterXml);});
+  XmlElement done=null;
+  Answering(v=>true,delegate{done=Send(f,"apply-batch",order,null,null,true);Check(done.GetAttribute("ok")=="true"&&f.R.Title=="Direct"&&shown.Count==1,"R1 direct order confirmed "+done.InnerText);});
+  string journal=Path.Combine(f.Session,done.GetAttribute("requestId")+".journal.xml");
+  var back=Doc("<bundle/>").DocumentElement;
+  Answering(v=>{var j=CitaviMacro.LoadXml(journal);j.DocumentElement["change"]["before"].InnerText="Other";CitaviMacro.AtomicSave(j,journal);return true;},delegate{
+   var r=Send(f,"undo",back,null,null,true,done.GetAttribute("requestId"));
+   Check(shown.Count==1&&r.GetAttribute("ok")=="false"&&r.InnerText.Contains("Ursprungsjournal hat sich")&&f.R.Title=="Direct","R1 a journal changed during the question is refused "+r.OuterXml);
+  });
+  Answering(v=>false,delegate{var s=Send(f,"save",null,null,null,true);Check(shown.Count==0,"R1 saving asks nothing "+s.InnerText);});
+ }
+ static void R1Text(){
+  Func<Fixture,string,string> view=(f,proposal)=>{var plan=f.Plan(Doc(proposal).DocumentElement);using(var v=CitaviWritePlans.ViewPlan(f.P,plan.DocumentElement,CitaviWritePlans.Hash(plan.DocumentElement),"cloud:synthetic",Path.GetDirectoryName(f.Session),null))return v.Text();};
+  // A value may not imitate the window's own lines, hide characters or leave its line.
+  var a=new Fixture();
+  string text=view(a,"<proposal operation='apply-batch'><change id='"+a.R.Id+"' field='Title'><value>x» → «y&#x202E;&#x200B;&#x9;z</value></change></proposal>");
+  Check(!text.Contains("\u202E")&&!text.Contains("\u200B")&&!text.Contains("\t")&&text.Contains("x› → ‹y")&&text.Split('\n').Length==5,"R1 invisible and imitating characters are made visible:\n"+text);
+  string longText=new string('a',5000)+"END";
+  text=view(a,"<proposal operation='apply-batch'><change id='"+a.R.Id+"' field='Title'><value>"+longText+"</value></change></proposal>");Check(text.Contains(longText),"R1 a new value is never cut");
+  a.R.TitleSupplement=longText;text=view(a,"<proposal operation='apply-batch'><change id='"+a.R.Id+"' field='TitleSupplement'><value/></change></proposal>");
+  Check(text.StartsWith("!  Leert ")&&!text.Contains(longText)&&text.Contains("4703 weitere Zeichen"),"R1 emptying is on top and only the old value is cut:\n"+text);
+  var p1=a.P.Persons.Add("Source","Eva");var p2=a.P.Persons.Add("Target","Eva");a.R.Authors.Add(p1);
+  text=view(a,"<proposal operation='merge-persons'><people operation='merge-persons' maximumAffectedReferences='10' sourceId='"+p1.Id+"' targetId='"+p2.Id+"'/></proposal>");
+  Check(text.StartsWith("!  Person «Source, Eva» geht in «Target, Eva» auf")&&text.Contains("Wirkt im ganzen Projekt, betroffene Titel: 1"),"R1 a merge names both and its reach:\n"+text);
+  text=view(a,"<proposal operation='import-record'><record type='Book' metadataOnly='true' allowNewDespite='"+a.R.Id+"' allowNewReason='Other edition'><field name='Title'>Before</field></record></proposal>");
+  Check(text.StartsWith("!  Legt trotz möglicher Dublette neu an. Vorhanden: «Before»")&&text.Contains("«Other edition»"),"R1 the duplicate exception is on top:\n"+text);
+ }
+ static string Shows(Fixture f,string proposal){
+  var plan=f.Plan(Doc(proposal).DocumentElement);
+  using(var v=CitaviWritePlans.ViewPlan(f.P,plan.DocumentElement,CitaviWritePlans.Hash(plan.DocumentElement),"cloud:synthetic",Path.GetDirectoryName(f.Session),null))return v.Text();
+ }
+ // Independent review before 1.1.0: what the window shows must be exactly what is written.
+ static void R1Exact(){
+  var f=new Fixture();var p=f.P;var other=p.References.Add(ReferenceType.Book);other.Title="Second";
+  var top=p.Categories.Add("Top");var a=top.Categories.Add("A");var b=top.Categories.Add("B");
+  // The same detail given twice: one would be shown, the other written.
+  foreach(string twice in new[]{
+    "<proposal operation='add-task'><task name='Check' referenceId='"+f.R.Id+"' notes='shown'><notes>written</notes></task></proposal>",
+    "<proposal operation='add-reference-link'><link sourceReferenceId='"+f.R.Id+"' targetReferenceId='"+other.Id+"' notes='shown'><notes>written</notes></link></proposal>",
+    "<proposal operation='add-subheading'><subheading categoryId='"+top.Id+"' title='shown'><title>written</title></subheading></proposal>",
+    "<proposal operation='add-saved-search'><savedSearch name='Search' query='shown'><query>written</query></savedSearch></proposal>"})
+   Check(Message(delegate{f.Plan(Doc(twice).DocumentElement);}).Contains("mehrfach"),"R1 the same detail twice is refused: "+twice);
+  Check(Message(delegate{f.Plan(Doc("<proposal operation='create-knowledge-item'><item kind='thought' referenceId='"+f.R.Id+"'><text>Thought</text></item></proposal>").DocumentElement);}).Contains("Gedanken"),"R1 a thought names no title");
+  // Chapter orders accept only what they carry out.
+  var root=p.Categories.Add(CitaviChapterCategories.RootName);var old=root.Categories.Add("Old name");
+  foreach(string extra in new[]{
+    "<proposal operation='rename-categories'><rename id='"+old.Id+"' expectedName='Old name' newName='Real name' targetName='Harmless name'/></proposal>",
+    "<proposal operation='rename-categories'><rename id='"+old.Id+"' expectedName='Old name' newName='Real name'><name>Harmless name</name></rename></proposal>",
+    "<proposal operation='assign-categories'><assignment id='"+f.R.Id+"' title='Before' expectedCategories='' note='x'><category id='"+old.Id+"'/></assignment></proposal>",
+    "<proposal operation='assign-categories'><assignment id='"+f.R.Id+"' title='Before' expectedCategories=''><category id='"+old.Id+"' name='Harmless name'/></assignment></proposal>",
+    "<proposal operation='create-category-paths'><path key='k' name='x'><segment>New</segment></path></proposal>"})
+   Check(Message(delegate{f.Plan(Doc(extra).DocumentElement);}).Contains("Unbekannte Angabe im Kategorienauftrag"),"R1 an unused detail is refused: "+extra);
+  var direct=Doc("<command operation='rename-categories'><rename id='"+old.Id+"' expectedName='Old name' newName='Real name' targetName='Harmless name'/></command>").DocumentElement;
+  Check(Message(delegate{CitaviWritePlans.ViewDirect(p,direct,"cloud:synthetic",Path.GetDirectoryName(f.Session),new string('b',32));}).Contains("Unbekannte Angabe"),"R1 the same holds for a direct order");
+  string text=Shows(f,"<proposal operation='rename-categories'><rename id='"+old.Id+"' expectedName='Old name' newName='Real name'/></proposal>");
+  Check(text.Contains("Name: «Old name» → «Real name»"),"R1 a renamed category:\n"+text);
+  text=Shows(f,"<proposal operation='create-category-paths'><path key='k'><segment>New</segment></path></proposal>");
+  Check(text.Contains("«"+CitaviChapterCategories.RootName+"» › «New»")&&!text.Contains("entsteht neu"),"R1 a chapter is shown below its root:\n"+text);
+  text=Shows(new Fixture(),"<proposal operation='create-category-paths'><path key='k'><segment>New</segment></path></proposal>");
+  Check(text.Contains("«"+CitaviChapterCategories.RootName+"» entsteht neu"),"R1 a missing root is announced:\n"+text);
+  // Characters without a width of their own.
+  text=Shows(f,Change(f,"Title","Be&#xAD;fo&#x180B;re&#xFFFC;").OuterXml);
+  Check(text.Contains("«Be[U+00AD]fo[U+180B]re[U+FFFC]»"),"R1 a soft hyphen is visible:\n"+text);
+  // Text that looks like an ID or a switch is shown as it will be written.
+  text=Shows(f,Change(f,"Title",other.Id.ToString()).OuterXml);Check(text.Contains("→ «"+other.Id+"»")&&!text.Contains("Second"),"R1 an ID as a title:\n"+text);
+  text=Shows(f,Change(f,"Title","true").OuterXml);Check(text.Contains("→ «true»"),"R1 a switch as a title:\n"+text);
+  // Two publishers and one whose name joins them.
+  var v1=p.Publishers.Add("Springer");var v2=p.Publishers.Add("Mohr");f.R.Publishers.Add(v1);f.R.Publishers.Add(v2);
+  text=Shows(f,"<proposal operation='set-publishers'><relations operation='set-publishers'><item id='"+f.R.Id+"' value='Springer | Mohr'/></relations></proposal>");
+  Check(text.Contains("«Before»")&&text.Contains("Verlag: «Springer»; «Mohr» → neuer Verlag «Springer | Mohr»"),"R1 publishers are shown one by one:\n"+text);
+  // A task of a title is named with its title.
+  var task=new TaskItem(f.R,"Check");f.R.Tasks.Add(task);
+  text=Shows(f,"<proposal operation='update-task'><task id='"+task.Id+"' expectedState='NotStarted' state='Started'/></proposal>");
+  Check(text.Contains("«Check» bei «Before»")&&text.Contains("Stand: offen → begonnen"),"R1 a task of a title:\n"+text);
+  // Only the order changes.
+  var g1=p.Groups.Add("G1");var g2=p.Groups.Add("G2");f.R.Groups.Add(g1);f.R.Groups.Add(g2);
+  text=Shows(f,"<proposal operation='assign-groups'><assignment referenceId='"+f.R.Id+"' expectedIds='"+g1.Id+","+g2.Id+"' targetIds='"+g2.Id+","+g1.Id+"'/></proposal>");
+  Check(text.Contains("neue Reihenfolge: «G2»; «G1»"),"R1 a changed order of groups:\n"+text);
+  text=Shows(f,"<proposal operation='reorder-categories'><reorderCategories parentCategoryId='"+top.Id+"' expectedOrder='"+a.Id+","+b.Id+"' targetOrder='"+b.Id+","+a.Id+"'/></proposal>");
+  Check(text.Contains("Unterkategorien von «Top»")&&!text.Contains("Oberste Ebene"),"R1 the parent of sorted categories:\n"+text);
+  // An automatic core statement becomes a fixed one.
+  var quote=new KnowledgeItem(f.R,QuotationType.DirectQuotation);f.R.Quotations.Add(quote);quote.Text="Some text";quote.CoreStatementUpdateType=UpdateType.Automatic;
+  text=Shows(f,"<proposal operation='update-knowledge-item'><update id='"+quote.Id+"'><expectedCoreStatement>"+quote.CoreStatement+"</expectedCoreStatement><coreStatement>Mine</coreStatement></update></proposal>");
+  Check(text.Contains("→ «Mine» (bisher automatisch, danach fest)"),"R1 the end of the automatic core statement:\n"+text);
+ }
+ // A plan that was taken back cleanly cannot run again. Nobody is asked about it a second time.
+ static void R1Repeat(){
+  var f=new Fixture();var first=f.P.Keywords.Add("K1");var second=f.P.Keywords.Add("K2");
+  Func<Keyword,string> keyword=k=>"<step operation='assign-keywords'><assignment referenceId='"+f.R.Id+"' expectedIds='' targetIds='"+k.Id+"'/></step>";
+  var prep=Send(f,"prepare-write-plan",Doc("<proposal operation='composite-plan'>"+keyword(first)+keyword(second)+"</proposal>").DocumentElement,null);
+  var plan=CitaviMacro.LoadXml(prep.GetAttribute("planFile"));var bundle=Doc("<bundle/>").DocumentElement;
+  bundle.AppendChild(CitaviWritePlans.CopyElement(bundle.OwnerDocument,plan.DocumentElement));bundle.AppendChild(bundle.OwnerDocument.ImportNode(f.Evidence(plan),true));
+  Answering(v=>true,delegate{
+   var failed=Send(f,"apply-write-plan",bundle,prep.GetAttribute("planSha256"));
+   Check(failed.GetAttribute("compositeRollback")=="verified"&&shown.Count==1,"R1 the plan is taken back "+failed.OuterXml);
+   var again=Send(f,"apply-write-plan",bundle,prep.GetAttribute("planSha256"));
+   Check(again.GetAttribute("ok")=="false"&&again.GetAttribute("mutationAttempted")=="false"&&shown.Count==1,"R1 no second question for a tried plan, asked "+shown.Count+": "+again.InnerText);
+   Check(Message(delegate{f.Safety.RequireUntried(plan.DocumentElement.GetAttribute("id"));}).Contains("bereits versucht"),"R1 the plan is known as tried before the question");
+  });
+ }
+ // The third value is the measured duration in seconds. It only balances the shards, every group runs in exactly one of them.
+ static readonly Tuple<string,Action,int>[] TestGroups=new[]{
+  Tuple.Create("Policies",(Action)Policies,9),
+  Tuple.Create("Catalogues",(Action)Catalogues,9),
+  Tuple.Create("ParentYears",(Action)ParentYears,9),
+  Tuple.Create("TenStepRollback-none",(Action)(()=>TenStepRollback("none")),3),
+  Tuple.Create("TenStepRollback-hash",(Action)(()=>TenStepRollback("hash")),3),
+  Tuple.Create("TenStepRollback-foreign",(Action)(()=>TenStepRollback("foreign")),3),
+  Tuple.Create("ParentChanges",(Action)ParentChanges,9),
+  Tuple.Create("TypeChanges",(Action)TypeChanges,17),
+  Tuple.Create("ReopenAndImport",(Action)ReopenAndImport,8),
+  Tuple.Create("Run",(Action)Run,20),
+  Tuple.Create("Dispatcher",(Action)Dispatcher,2),
+  Tuple.Create("ConfigurableLimitsAndRelations",(Action)ConfigurableLimitsAndRelations,5),
+  Tuple.Create("Rc2Regressions",(Action)Rc2Regressions,6),
+  Tuple.Create("Rc3Regressions",(Action)Rc3Regressions,24),
+  Tuple.Create("Rc7Regressions",(Action)Rc7Regressions,10),
+  Tuple.Create("Rc8Regressions",(Action)Rc8Regressions,5),
+  Tuple.Create("Rc9Regressions",(Action)Rc9Regressions,7),
+  Tuple.Create("Rc10Regressions",(Action)Rc10Regressions,12),
+  Tuple.Create("Rc11Regressions",(Action)Rc11Regressions,15),
+  Tuple.Create("Rc12Regressions",(Action)Rc12Regressions,13),
+  Tuple.Create("Rc13Regressions",(Action)Rc13Regressions,7),
+  Tuple.Create("Rc14Regressions",(Action)Rc14Regressions,9),
+  Tuple.Create("Rc15Regressions",(Action)Rc15Regressions,4),
+  Tuple.Create("Rc16Regressions",(Action)Rc16Regressions,3),
+  Tuple.Create("Rc17Regressions",(Action)Rc17Regressions,3),
+  Tuple.Create("Rc18Regressions",(Action)Rc18Regressions,3),
+  Tuple.Create("Rc19Regressions",(Action)Rc19Regressions,2),
+  Tuple.Create("Rc20Regressions",(Action)Rc20Regressions,13),
+  Tuple.Create("V0611",(Action)V0611,8),
+  Tuple.Create("N1NumberingType",(Action)N1NumberingType,11),
+  Tuple.Create("N2FailedComposite",(Action)N2FailedComposite,2),
+  Tuple.Create("N3UnsavedPlan",(Action)N3UnsavedPlan,4),
+  Tuple.Create("N4N5ImportUndo",(Action)N4N5ImportUndo,6),
+  Tuple.Create("N6UndoBeforeTypeChange",(Action)N6UndoBeforeTypeChange,5),
+  Tuple.Create("N7ThoughtPageRange",(Action)N7ThoughtPageRange,2),
+  Tuple.Create("N8DueDate",(Action)N8DueDate,2),
+  Tuple.Create("N9UndoNewSeries",(Action)N9UndoNewSeries,8),
+  Tuple.Create("N10StaleArchive",(Action)N10StaleArchive,2),
+  Tuple.Create("N16FieldBeforeTypeChange",(Action)N16FieldBeforeTypeChange,4),
+  Tuple.Create("N18CrashBetweenSafetyFiles",(Action)N18CrashBetweenSafetyFiles,4),
+  Tuple.Create("N19LimitAtSave",(Action)N19LimitAtSave,2),
+  Tuple.Create("R1Decline",(Action)R1Decline,2),
+  Tuple.Create("R1Meanwhile",(Action)R1Meanwhile,2),
+  Tuple.Create("R1ImportBatch",(Action)R1ImportBatch,6),
+  Tuple.Create("R1Rebaseline",(Action)R1Rebaseline,2),
+  Tuple.Create("R1Direct",(Action)R1Direct,1),
+  Tuple.Create("R1Text",(Action)R1Text,1),
+  Tuple.Create("R1Exact",(Action)R1Exact,3),
+  Tuple.Create("R1Repeat",(Action)R1Repeat,1),
+  Tuple.Create("N14ImportLeavesEntities",(Action)N14ImportLeavesEntities,3),
+  Tuple.Create("N21ProtectedPeriodical",(Action)N21ProtectedPeriodical,2),
  };
- public static int Main(string[] args){AppDomain.CurrentDomain.AssemblyResolve+=delegate(object s,ResolveEventArgs e){string p=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,new AssemblyName(e.Name).Name+".dll");return File.Exists(p)?Assembly.LoadFrom(p):null;};try{root=Path.Combine(args[0],"cases");System.IO.Directory.CreateDirectory(root);if(args.Length>=2&&args[1].StartsWith("shard:",StringComparison.Ordinal)){var parts=args[1].Substring("shard:".Length).Split('/');int idx,cnt;if(parts.Length!=2||!Int32.TryParse(parts[0],out idx)||!Int32.TryParse(parts[1],out cnt)||cnt<1||idx<0||idx>=cnt)throw new ArgumentException("Invalid shard spec: "+args[1]);for(int i=idx;i<TestGroups.Length;i+=cnt)TestGroups[i].Item2();}else if(args.Length>=2){throw new ArgumentException("Unsupported arg: "+args[1]);}else{foreach(var g in TestGroups)g.Item2();}Console.WriteLine("C5 PLAN CHECKS="+n);return 0;}catch(Exception e){Console.WriteLine(e);return 1;}}
+ static IEnumerable<Tuple<string,Action,int>> Shard(int index,int count){
+  var load=new int[count];var own=new List<Tuple<string,Action,int>>();
+  foreach(var group in TestGroups.OrderByDescending(x=>x.Item3)){
+   int lightest=Array.IndexOf(load,load.Min());load[lightest]+=group.Item3;
+   if(lightest==index)own.Add(group);
+  }
+  return own;
+ }
+ static void RunGroup(Tuple<string,Action,int> group){
+  var watch=System.Diagnostics.Stopwatch.StartNew();group.Item2();
+  Console.WriteLine("GROUP "+group.Item1+" "+watch.Elapsed.TotalSeconds.ToString("0.0",System.Globalization.CultureInfo.InvariantCulture)+" s");
+ }
+ public static int Main(string[] args){AppDomain.CurrentDomain.AssemblyResolve+=delegate(object s,ResolveEventArgs e){string p=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,new AssemblyName(e.Name).Name+".dll");return File.Exists(p)?Assembly.LoadFrom(p):null;};try{root=Path.Combine(args[0],"cases");System.IO.Directory.CreateDirectory(root);if(args.Length>=2&&args[1].StartsWith("shard:",StringComparison.Ordinal)){var parts=args[1].Substring("shard:".Length).Split('/');int idx,cnt;if(parts.Length!=2||!Int32.TryParse(parts[0],out idx)||!Int32.TryParse(parts[1],out cnt)||cnt<1||idx<0||idx>=cnt)throw new ArgumentException("Invalid shard spec: "+args[1]);foreach(var g in Shard(idx,cnt))RunGroup(g);}else if(args.Length>=2&&args[1].StartsWith("group:",StringComparison.Ordinal)){RunGroup(TestGroups.Single(g=>g.Item1==args[1].Substring("group:".Length)));}else if(args.Length>=2){throw new ArgumentException("Unsupported arg: "+args[1]);}else{foreach(var g in TestGroups)RunGroup(g);}Console.WriteLine("C5 PLAN CHECKS="+n);return 0;}catch(Exception e){Console.WriteLine(e);return 1;}}
  static void LegacyPendingSave(string scenario){
   var f=new Fixture();
   bool pdf=scenario=="missing-pdf"||scenario=="valid-pdf"||scenario=="missing-response"||scenario=="corrupt-claimed"||scenario=="bad-cache-path";

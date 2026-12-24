@@ -50,6 +50,9 @@ public static class CitaviKnowledgePdf {
             var child = n as XmlElement;
             if (child == null || !allowedChildren.Contains(child.Name))
                 throw new InvalidOperationException("Unbekanntes Kindelement oder Freitext in " + label + ".");
+            // The window shows one value for each name. A second one could be written without being shown.
+            if (el.HasAttribute(child.Name) || (child.Name != "segment" && el.SelectNodes(child.Name).Count > 1))
+                throw new InvalidOperationException("Angabe steht mehrfach in " + label + ": " + child.Name);
         }
     }
 
@@ -115,6 +118,12 @@ public static class CitaviKnowledgePdf {
 
     // --- 1. Read-Only PDF Text Extraction & Search ---
 
+    // A page behind the end must never be answered with the text of the last page.
+    internal static int FirstPage(int requested, int totalPages) {
+        if (requested > totalPages) throw new InvalidOperationException("Die Startseite " + requested + " gibt es nicht. Das PDF hat " + totalPages + " Seiten.");
+        return requested;
+    }
+
     public static void PdfExtractText(Project project, XmlElement command, XmlElement result) {
         var r = CitaviReadAndInspect.FindRef(project, command.GetAttribute("id"));
         var loc = CitaviReadAndInspect.FindLocation(r, command.GetAttribute("locationId"));
@@ -131,7 +140,7 @@ public static class CitaviKnowledgePdf {
         try {
             doc = OpenPdfDoc(localPath);
             int totalPages = GetPdfPageCount(doc);
-            int start = Math.Min(reqStart, Math.Max(1, totalPages));
+            int start = FirstPage(reqStart, totalPages);
             int end = Math.Min(reqEnd, totalPages);
             var teType = RequirePdfNetType("pdftron.PDF.TextExtractor");
             var getPage = doc.GetType().GetMethod("GetPage", new[] { typeof(int) });
@@ -287,7 +296,7 @@ public static class CitaviKnowledgePdf {
         try {
             doc = OpenPdfDoc(localPath);
             int totalPages = GetPdfPageCount(doc);
-            int start = startPage > 0 ? Math.Min(startPage, Math.Max(1, totalPages)) : 1;
+            int start = startPage > 0 ? FirstPage(startPage, totalPages) : 1;
             int end = endPage > 0 ? Math.Min(endPage, totalPages) : totalPages;
             var tsType = RequirePdfNetType("pdftron.PDF.TextSearch");
             var hlType = RequirePdfNetType("pdftron.PDF.Highlights");
@@ -614,8 +623,7 @@ public static class CitaviKnowledgePdf {
     }
 
     static void SetPageRange(KnowledgeItem ki, string pageRange) {
-        if (String.IsNullOrEmpty(pageRange)) { ki.PageRange = ""; return; }
-        ki.PageRange = pageRange;
+        ki.PageRange = ki.PageRange.Update(pageRange ?? ""); // keeps the numbering type (page, margin number, column)
     }
 
     // P1-10 & P1-3 (10.1-rc5): Require readable PDF & SHA-256 for planned highlights already in Prepare,
@@ -712,6 +720,8 @@ public static class CitaviKnowledgePdf {
                 distinctRefs.Add(spec.Reference.Id.ToString());
                 spec.QuotationType = ParseQuotationType(el.GetAttribute("quotationType"));
             }
+            if (kind == "thought" && (el.GetAttribute("referenceId") != "" || el.GetAttribute("quotationType") != ""))
+                throw new InvalidOperationException("Gedanken gehoeren zu keinem Titel (referenceId, quotationType).");
             if (el.SelectNodes("coreStatement").Count > 1 || el.SelectNodes("text").Count > 1 || el.SelectNodes("highlight").Count > 1)
                 throw new InvalidOperationException("Mehrdeutige Kindelemente in item.");
             var csNode = el["coreStatement"];
@@ -724,6 +734,7 @@ public static class CitaviKnowledgePdf {
                 throw new InvalidOperationException("Mindestens coreStatement oder text erforderlich.");
             spec.PageRange = el.GetAttribute("pageRange") ?? "";
             if (!String.IsNullOrEmpty(spec.PageRange)) CitaviMacro.ValidateValue(spec.PageRange, "pageRange");
+            if (kind == "thought" && !String.IsNullOrEmpty(spec.PageRange)) throw new InvalidOperationException("Gedanken gehoeren zu keinem Titel und haben keine Seitenangabe (pageRange).");
             spec.AllowDuplicate = String.Equals(el.GetAttribute("allowDuplicate"), "true", StringComparison.Ordinal);
             if (kind == "quotation" && !spec.AllowDuplicate && !String.IsNullOrEmpty(spec.Text)) {
                 string normNew = NormalizeForDup(spec.Text);

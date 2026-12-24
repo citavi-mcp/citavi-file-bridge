@@ -77,6 +77,38 @@ public static class CitaviRelations {
         return String.Join(",", hidden);
     }
 
+    // The preview of a type change names the hidden fields that hold a value. An earlier step of the same plan must not change that list.
+    internal static void RejectHiddenFieldSteps(Project p, XmlElement[] steps) {
+        for (int i = 0; i < steps.Length; i++) {
+            if (steps[i].GetAttribute("operation") != ChangeType) continue;
+            foreach (XmlElement item in steps[i].SelectNodes("relations/typeChange")) {
+                var r = ReferenceById(p, item.GetAttribute("referenceId"));
+                string id = r.Id.ToString();
+                var target = SdkType(item.GetAttribute("targetType"));
+                var visible = new HashSet<string>(target.CoreFields.Select(x => x.CoreFieldId.ToString()));
+                if (target == ReferenceType.UnpublishedWork) visible.Remove("Periodical");
+                var filled = new Dictionary<string, bool>();
+                foreach (var step in steps.Take(i)) {
+                    string op = step.GetAttribute("operation");
+                    var spec = step["relations"] ?? step["people"];
+                    foreach (XmlElement change in step.SelectNodes("change"))
+                        if (change.GetAttribute("id") == id) filled[change.GetAttribute("field")] = !String.IsNullOrWhiteSpace(change["value"].InnerText);
+                    if (op == "set-publishers")
+                        foreach (XmlElement row in spec.SelectNodes("item")) if (row.GetAttribute("id") == id) filled["Publishers"] = row.GetAttribute("value") != "";
+                    if (spec == null || spec.GetAttribute("referenceId") != id) continue;
+                    if (op == "set-reference-periodical") filled["Periodical"] = spec.GetAttribute("periodicalFromStep") + spec.GetAttribute("periodicalId") != "";
+                    if (op == "set-reference-series") filled["SeriesTitle"] = spec.GetAttribute("seriesTitleId") + spec.GetAttribute("seriesTitleName") != "";
+                    if (op == "replace-reference-persons") filled[spec.GetAttribute("role")] = spec.SelectNodes("person").Count > 0;
+                }
+                var hidden = HiddenFields(r, target).Split(',');
+                foreach (var field in filled)
+                    if (!visible.Contains(field.Key) && Enum.GetNames(typeof(ReferenceTypeCoreFieldId)).Contains(field.Key) && field.Value != hidden.Contains(field.Key))
+                        throw new InvalidOperationException("Schritt " + (i + 1) + " wechselt den Dokumenttyp von " + id + ". Ein früherer Schritt ändert dort " + field.Key
+                            + ", und der neue Typ zeigt dieses Feld nicht an. Plane die Änderung und den Typwechsel getrennt.");
+            }
+        }
+    }
+
     static void ValidateTypeLinks(Project p, Reference r, ReferenceType target, string parentId, bool requireParent) {
         var incompatible = CommentaryChildren(p, r)
             .Where(x => target.AllowedChildren == null || !target.AllowedChildren.Contains(x.ReferenceType))
@@ -1061,6 +1093,7 @@ public static class CitaviRelations {
             var source = PeriodicalById(p, spec.GetAttribute("sourceId"));
             var target = PeriodicalById(p, spec.GetAttribute("targetId"));
             if (source.Id == target.Id) throw new InvalidOperationException("Verschiedene Zeitschriften erforderlich.");
+            if (source.Protected || target.Protected) throw new InvalidOperationException("Geschützte Zeitschrift.");
             root.SetAttribute("sourceId", source.Id.ToString());
             root.SetAttribute("targetId", target.Id.ToString());
             perIds.Add(source.Id.ToString());
@@ -1616,7 +1649,7 @@ public static class CitaviRelations {
         Apply(p, command, result, plan, (XmlElement)plan.SelectSingleNode("before/state"), (XmlElement)plan.SelectSingleNode("after/state"), journalPath, projectPath, guard, injectFailure, maxAffectedLimit);
     }
 
-    static void Apply(Project p, XmlElement command, XmlElement result, XmlElement plan, XmlElement before, XmlElement after, string journalPath, string projectPath, Action guard, Action<int> injectFailure, int maxAffectedLimit, bool isUndo = false) {
+    static void Apply(Project p, XmlElement command, XmlElement result, XmlElement plan, XmlElement before, XmlElement after, string journalPath, string projectPath, Action guard, Action<int> injectFailure, int maxAffectedLimit, bool isUndo = false, Action<XmlDocument> finish = null) {
         string op = plan.GetAttribute("operation");
         long baseSize = (long)plan.OuterXml.Length + (long)before.OuterXml.Length * 2L + (long)after.OuterXml.Length + 4096L;
         if (baseSize > MaxJournalChars)
@@ -1720,6 +1753,7 @@ public static class CitaviRelations {
                     result.SetAttribute("createdSeriesTitleId", cSid);
                 }
             }
+            if (finish != null) finish(d);
             root.SetAttribute("state", "applied");
             CitaviMacro.AtomicSave(d, journalPath);
         } catch {
@@ -1997,6 +2031,26 @@ public static class CitaviRelations {
             }
         }
 
-        Apply(p, command, result, plan, after, before, newJournal, projectPath, guard, injectFailure, maxAffectedReferences, true);
+        Action<XmlDocument> finish = null;
+        if (op == "set-reference-series") finish = delegate(XmlDocument journal) { RemoveCreatedSeries(p, old, plan, result, journal, newJournal, guard); };
+        Apply(p, command, result, plan, after, before, newJournal, projectPath, guard, injectFailure, maxAffectedReferences, true, finish);
+    }
+
+    // The reversed step may have created the series. It goes too, unless somebody used or edited it since. Then the reply names it.
+    // Runs before the journal says applied, so a failure still takes the title back to its series.
+    static void RemoveCreatedSeries(Project p, XmlElement old, XmlElement plan, XmlElement result, XmlDocument journal, string journalPath, Action guard) {
+        string id = plan.HasAttribute("createSeriesTitleName") ? old.GetAttribute("createdSeriesTitleId") : "";
+        var series = id == "" ? null : p.SeriesTitles.FirstOrDefault(x => x.Id.ToString() == id);
+        if (series == null) return;
+        bool unused = !series.References.Any() && !series.Editors.Any() && !series.EntityLinks.Any() && !p.References.Any(x => x.SeriesTitle == series);
+        bool unedited = !series.Protected && NormSeriesName(series.Name) == NormSeriesName(plan.GetAttribute("createSeriesTitleName"))
+            && new[] { series.Notes, series.StandardAbbreviation, series.UserAbbreviation1, series.UserAbbreviation2 }.All(String.IsNullOrEmpty);
+        if (!unused || !unedited) { result.SetAttribute("remainingSeriesTitleId", id); return; }
+        guard();
+        journal.DocumentElement.SetAttribute("removedSeriesTitleId", id);
+        CitaviMacro.AtomicSave(journal, journalPath);
+        p.SeriesTitles.Remove(series);
+        if (p.SeriesTitles.Any(x => x.Id.ToString() == id)) throw new InvalidOperationException("Neu angelegte Schriftenreihe wurde nicht entfernt: " + id);
+        result.SetAttribute("removedSeriesTitleId", id);
     }
 }

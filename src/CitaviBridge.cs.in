@@ -37,7 +37,7 @@ SOFTWARE.
 public static class CitaviMacro
 {
     public const string ImplementationVersion = "10.1-rc15";
-    public const string BridgeVersion = "1.0.0";
+    public const string BridgeVersion = "1.1.0";
     public const string Root = {{BRIDGE_ROOT_LITERAL}};
     public const string AllowedPath = {{PROJECT_PATH_LITERAL}};
     public const string AllowedName = {{PROJECT_NAME_LITERAL}};
@@ -302,7 +302,7 @@ public static class CitaviMacro
         if(field=="CitationKey"){r.CitationKeyUpdateType=UpdateType.Manual;r.CitationKey=value;r.CitationKeyUpdateType=(UpdateType)Enum.Parse(typeof(UpdateType),keyMode);}
         else if(field=="ShortTitle"){r.ShortTitleUpdateType=UpdateType.Manual;r.ShortTitle=value;r.ShortTitleUpdateType=(UpdateType)Enum.Parse(typeof(UpdateType),keyMode);}
         else if(field=="Isbn")r.Isbn=value;
-        else if(field=="PageRange") r.PageRange=value;
+        else if(field=="PageRange") r.PageRange=r.PageRange.Update(value??""); // keeps the numbering type (page, margin number, column)
         else {
             typeof(Reference).GetProperty(field).SetValue(r,value,null);
             if(refreshAutoShortTitle&&field=="Title"&&r.ShortTitleUpdateType==UpdateType.Automatic){
@@ -453,9 +453,12 @@ public static class CitaviMacro
                         failures.Add(c.Field+": Fremdwert erhalten, nicht ueberschrieben");
                         continue;
                     }
+                    // Citavi recalculates an automatic short title when somebody changes the year meanwhile. That is not a foreign value.
+                    bool shortTitleRecalculated=false;
                     if(c.ImplicitShortTitleChanged){
                         string curShort=Read(c.Ref,"ShortTitle");
-                        if(curShort!=c.ObservedShortTitle||c.Ref.ShortTitleUpdateType!=UpdateType.Automatic){
+                        shortTitleRecalculated=curShort!=c.ObservedShortTitle&&curShort==(c.Ref.BuildAutoShortTitle()??"");
+                        if((curShort!=c.ObservedShortTitle&&!shortTitleRecalculated)||c.Ref.ShortTitleUpdateType!=UpdateType.Automatic){
                             c.Entry.SetAttribute("rollback","foreign-value-preserved");
                             failures.Add("ShortTitle: Fremdwert erhalten, nicht ueberschrieben");
                             continue;
@@ -463,9 +466,10 @@ public static class CitaviMacro
                     }
                     GuardCloudMutation(p,true);Set(p,c.Ref,c.Field,c.Before,c.BeforeKeyMode,false);
                     if(c.ImplicitShortTitleChanged){
-                        c.Ref.ShortTitle=c.BeforeShortTitle;
+                        string restoredShort=shortTitleRecalculated?(c.Ref.BuildAutoShortTitle()??""):c.BeforeShortTitle;
+                        c.Ref.ShortTitle=restoredShort;
                         c.Ref.ShortTitleUpdateType=UpdateType.Automatic;
-                        if(Read(c.Ref,"ShortTitle")!=c.BeforeShortTitle||c.Ref.ShortTitleUpdateType!=UpdateType.Automatic)throw new Exception("Kurztitel-Ruecklesefehler");
+                        if(Read(c.Ref,"ShortTitle")!=restoredShort||c.Ref.ShortTitleUpdateType!=UpdateType.Automatic)throw new Exception("Kurztitel-Ruecklesefehler");
                     }
                     string rbMode=c.Field=="CitationKey"?c.Ref.CitationKeyUpdateType.ToString():(c.Field=="ShortTitle"?c.Ref.ShortTitleUpdateType.ToString():"");
                     if(Read(c.Ref,c.Field)!=c.Before||(isModeField&&rbMode!=c.BeforeKeyMode)) throw new Exception("Ruecklesefehler");
@@ -528,10 +532,22 @@ public static class CitaviMacro
         }catch {state.Available=false;}
         return state;
     }
+    // Writing was only tested with this version. Any other version needs a confirmation in the bridge window.
+    internal const string TestedCitaviVersion="7.5.0.3";
+    internal static string CitaviVersionOverride=null;
+    internal static bool UntestedVersionConfirmed;
+    internal static string CitaviVersion{get{return CitaviVersionOverride??CitaviReadAndInspect.GetCitaviProductVersion();}}
+    internal static bool ConfirmUntestedVersion(Func<string,bool> ask){
+        if(CitaviVersion!=TestedCitaviVersion&&!UntestedVersionConfirmed)
+            UntestedVersionConfirmed=ask("Das Schreiben ist nur mit Citavi "+TestedCitaviVersion+" geprüft. Installiert ist "+(CitaviVersion==""?"eine unbekannte Version":"Citavi "+CitaviVersion)+
+                ".\n\nTeste zuerst an einer Kopie deines Projekts.\n\nMöchtest du das Schreiben für diese Verbindung trotzdem erlauben?");
+        return CitaviVersion==TestedCitaviVersion||UntestedVersionConfirmed;
+    }
     public static void GuardCloudMutation(Project project,bool writes) {
-        if(CitaviReadAndInspect.IsCloudCachePending)throw new InvalidOperationException("Ein vorangegangener Cloud-Attachment-Cache-Abruf ist noch nicht abgeschlossen (Timeout); Schreibzugriffe sind in dieser Sitzung gesperrt.");
-        if(CitaviReadAndInspect.IsLookupPending)throw new InvalidOperationException("Ein vorangegangener Identifier-Lookup ist noch nicht abgeschlossen (Timeout); Schreibzugriffe sind in dieser Sitzung gesperrt.");
-        if(CitaviOrganizeStyle.IsStyleChangePending)throw new InvalidOperationException("Ein vorangegangener Zitationsstil-Wechsel ist noch nicht abgeschlossen (Timeout); Schreibzugriffe sind in dieser Sitzung gesperrt.");
+        if(CitaviVersion!=TestedCitaviVersion&&!UntestedVersionConfirmed)throw new InvalidOperationException("Schreiben mit Citavi "+CitaviVersion+" ist nicht geprüft. Bestätige es im Brückenfenster mit der Schreibfreigabe.");
+        if(CitaviReadAndInspect.IsCloudCachePending)throw new InvalidOperationException("Ein vorangegangener Cloud-Attachment-Cache-Abruf ist noch nicht abgeschlossen (Timeout); Schreiben bleibt gesperrt, bis Citavi neu gestartet ist.");
+        if(CitaviReadAndInspect.IsLookupPending(project))throw new InvalidOperationException("Ein vorangegangener Identifier-Lookup ist noch nicht abgeschlossen (Timeout); Schreibzugriffe bleiben gesperrt, bis er ohne Projektaenderung endet oder das Projekt neu geoeffnet wird.");
+        if(CitaviOrganizeStyle.IsStyleChangePending)throw new InvalidOperationException("Ein Wechsel des Zitationsstils hat das Zeitlimit überschritten, sein Ergebnis ist unklar. Schreiben bleibt gesperrt, bis Citavi neu gestartet wird. Prüfe danach den Zitationsstil.");
         if(LocalProtected){
             CheckAllowed(project);
             if(!LocalWrites||!writes||project.IsSaveFaulted)throw new InvalidOperationException("Lokale Schreibfreigabe fehlt oder Speicherung fehlgeschlagen.");
@@ -575,7 +591,9 @@ public static class CitaviMacro
         var scope=op=="apply-write-plan"?"writePlan/command":op=="prepare-write-plan"?"proposal":".";
         return command.SelectSingleNode(scope+"/descendant-or-self::*[local-name()='highlight' or @operation='add-pdf-highlight']")!=null;
     }
-    public static System.Threading.Tasks.Task<bool> ProcessRequestAsync(Project project,string path,string session,string token,string key,string projectPath,bool writes,System.Func<bool> currentWritePermission=null,Action<string,bool> onOperation=null,Func<string,bool,bool,bool> finalizeCheckboxReset=null,Func<bool> pdfPermission=null,BridgeWindow view=null) {
+    public static System.Threading.Tasks.Task<bool> ProcessRequestAsync(Project project,string path,string session,string token,string key,string projectPath,bool writes,System.Func<bool> currentWritePermission=null,Action<string,bool> onOperation=null,Func<string,bool,bool,bool> finalizeCheckboxReset=null,Func<bool> pdfPermission=null,BridgeWindow view=null,WriteApproval approval=null) {
+        // Without a window nobody can answer, so nothing is changed.
+        if(approval==null)approval=view==null?WriteApproval.Refuse:view.Approval;
         var saveEvidence=new SdkSaveEvidence();
         return ProcessRequestCoreAsync(project,path,session,token,key,projectPath,writes,delegate {
             CheckAllowed(project);
@@ -602,7 +620,7 @@ public static class CitaviMacro
             if(project.ProjectType==ProjectType.DesktopCloud)CloudPolicy.RequireSaved(CloudReadiness(project));
             saveEvidence.SdkStateClean=true;
         },ImportSourceRoot,project.ProjectType==ProjectType.DesktopCloud?"":project.Addresses.AttachmentsFolderPath,saveEvidence.WriteTo,
-            RequirePlan?activeCloudSafety:null,RequirePlan,RequirePlan,false,onOperation,null,null,finalizeCheckboxReset,null,pdfPermission,view);
+            RequirePlan?activeCloudSafety:null,RequirePlan,RequirePlan,false,onOperation,null,null,finalizeCheckboxReset,null,pdfPermission,view,approval);
     }
     internal static void VerifyChildReplyIdentity(XmlElement reply,string expectedRequestId,string expectedAttemptId,string expectedSession,string expectedProjectKey,string expectedProjectPath) {
         if(reply==null||reply.Name!="result"
@@ -615,7 +633,7 @@ public static class CitaviMacro
     }
     // Internal seams allow the synthetic SDK host to supply callbacks; the production wrapper
     // always supplies the real local-project/active-shell guard and SaveAsync above.
-    internal static async System.Threading.Tasks.Task<bool> ProcessRequestCoreAsync(Project project,string path,string session,string token,string key,string projectPath,bool writes,Action projectGuard,Func<System.Threading.Tasks.Task> save,string sourceRoot,string attachmentRoot,Action<XmlElement> writeSaveEvidence=null,CloudWriteSafety safety=null,bool requireSafety=false,bool planProtocolRequired=false,bool authorizedPlanChild=false,Action<string,bool> onOperation=null,string expectedRequestSha256=null,Action beforeInternalSave=null,Func<string,bool,bool,bool> finalizeCheckboxReset=null,Action<XmlElement> captureReply=null,Func<bool> pdfPermission=null,BridgeWindow view=null) {
+    internal static async System.Threading.Tasks.Task<bool> ProcessRequestCoreAsync(Project project,string path,string session,string token,string key,string projectPath,bool writes,Action projectGuard,Func<System.Threading.Tasks.Task> save,string sourceRoot,string attachmentRoot,Action<XmlElement> writeSaveEvidence=null,CloudWriteSafety safety=null,bool requireSafety=false,bool planProtocolRequired=false,bool authorizedPlanChild=false,Action<string,bool> onOperation=null,string expectedRequestSha256=null,Action beforeInternalSave=null,Func<string,bool,bool,bool> finalizeCheckboxReset=null,Action<XmlElement> captureReply=null,Func<bool> pdfPermission=null,BridgeWindow view=null,WriteApproval approval=null) {
         if(projectGuard==null||save==null)throw new ArgumentNullException("Dispatcher guard/save callback");
         if(!authorizedPlanChild)lastRequestMutationAttempted=false;
         string requestId=Path.GetFileName(path).Replace(".request.xml","");Guid parsed;
@@ -697,19 +715,30 @@ public static class CitaviMacro
                 if(safety!=null){safety.ScanReceipts();safety.ScanReceipts(Path.GetDirectoryName(session));if(cloud)CitaviPdfImport.CheckUploadTasks(project,safety);safety.RequireMutation();}
                 if(op=="save"&&safety!=null&&cloud){var ready=CloudReadiness(project);if(!ready.Online||!ready.Connected)safety.SaveFailed();}
                 GuardCloudMutation(project,writes);
+                // A step of a plan was shown with its plan. Saving changes nothing by itself. Everything else needs its own answer.
+                if(approval!=null&&!authorizedPlanChild&&op!="save"){
+                    using(var question=CitaviWritePlans.ViewDirect(project,c,projectPath,Path.GetDirectoryName(session),token)){
+                        await approval.Require(question,WriteApproval.Seconds(c));
+                        projectGuard();GuardCloudMutation(project,writes);
+                        if(question.Recheck!=null)question.Recheck();
+                    }
+                }
             }
             Action<int> mutationCheck=cloud||LocalWrites?(Action<int>)(delegate(int ignored){projectGuard();GuardCloudMutation(project,writes);}):null;
             if(op=="status") {
                 if(safety!=null){safety.ScanReceipts();safety.ScanReceipts(Path.GetDirectoryName(session));}
                 result.SetAttribute("name",project.Name??"");result.SetAttribute("type",project.ProjectType.ToString());result.SetAttribute("total",project.References.Count.ToString());
                 result.SetAttribute("dirty",project.IsDirty.ToString());
-                result.SetAttribute("citaviVersion",CitaviReadAndInspect.GetCitaviProductVersion());
+                result.SetAttribute("citaviVersion",CitaviVersion);
+                result.SetAttribute("citaviVersionTested",CitaviVersion==TestedCitaviVersion?"true":"false");
+                result.SetAttribute("untestedVersionConfirmed",UntestedVersionConfirmed?"true":"false");
                 result.SetAttribute("bridgeRelease",BridgeVersion);
                 result.SetAttribute("writeSelected",writes?"true":"false");
                 result.SetAttribute("safetyMissing",requireSafety&&safety==null?"true":"false");
                 result.SetAttribute("savePending",safety!=null&&safety.SavePending?"true":"false");
                 result.SetAttribute("pdfReadAllowed",pdfAllowed?"true":"false");
                 result.SetAttribute("lastCheckboxResetReason",lastCheckboxResetReason??"");
+                result.SetAttribute("confirmation","each-plan");
                 ApplyStatusReadiness(reply,result,cloud?CloudReadiness(project):null,AllowedName,CloudWritesEnabled,writes,cloud,safety,requireSafety,CloudOriginalWritesEnabled,AllowedCloudId);
             }
             else if(op=="create-archive") {
@@ -803,7 +832,9 @@ public static class CitaviMacro
                     safety.ScanReceipts();safety.ScanReceipts(Path.GetDirectoryName(session));
                     if(cloud)CitaviPdfImport.ObserveUploadTasks(project,safety);
                     string output=Path.Combine(session,requestId+".rebaseline-snapshot.xml");project.SaveAsXml(output,ProjectXmlExportCompatibility.Citavi6);
-                    CitaviWritePlans.Rebaseline(project,c,result,safety,writes,projectPath,LoadXml(output),Path.GetDirectoryName(session),delegate{mutationAttempted=true;});
+                    await CitaviWritePlans.RebaselineAsync(project,c,result,safety,writes,projectPath,LoadXml(output),Path.GetDirectoryName(session),delegate{mutationAttempted=true;},approval,delegate{
+                        string again=Path.Combine(session,requestId+".rebaseline-confirmed.xml");project.SaveAsXml(again,ProjectXmlExportCompatibility.Citavi6);return LoadXml(again);
+                    },delegate{projectGuard();GuardCloudMutation(project,writes);});
                     result.SetAttribute("file",output);
                     try{
                         if(!project.IsDirty&&!project.IsSaveFaulted&&project.UnsavedChangesCount==0){
@@ -839,7 +870,7 @@ public static class CitaviMacro
                     VerifyChildReplyIdentity(childReply,id,childAttemptId,token,key,projectPath);
                     if(liveReply==null||liveReply.OuterXml!=childReply.OuterXml)throw new InvalidOperationException("Antwort des Plan-Unterauftrags wurde veraendert.");
                     return liveReply;
-                },delegate{projectGuard();GuardCloudMutation(project,writes);},token,Path.GetDirectoryName(session),delegate{return lastCheckpointFile;},delegate{mutationAttempted=true;});
+                },delegate{projectGuard();GuardCloudMutation(project,writes);},token,Path.GetDirectoryName(session),delegate{return lastCheckpointFile;},delegate{mutationAttempted=true;},approval);
             }
             else if(op=="create-category-paths"){mutationAttempted=true;CitaviChapterCategories.CreatePaths(project,c,result,writes,Path.Combine(session,requestId+".categories.xml"),mutationCheck);}
             else if(op=="rename-categories"){mutationAttempted=true;CitaviChapterCategories.Rename(project,c,result,writes,Path.Combine(session,requestId+".categories.xml"),mutationCheck);}
@@ -1043,16 +1074,26 @@ public static class CitaviMacro
             else throw new Exception("Befehl nicht freigegeben: "+op);
             result.SetAttribute("ok","true");succeeded=true;
         }catch(Exception ex){
-            // The outer write plan checks the live child reply, journal and full snapshot before retaining the anchor.
-            bool pendingTypeRollback=authorizedPlanChild&&operation=="change-reference-type"&&result.GetAttribute("relationOutcome")=="rolled-back";
-            if(safety!=null){if(operation=="save"&&saveDispatched)safety.SaveFailed();else if(personAttempted)safety.PersonOperationFailed();else if((relationAttempted&&!pendingTypeRollback)||knowledgeAttempted||organizeAttempted)safety.RelationOperationFailed();safety.ScanReceipts(Path.GetDirectoryName(session));if(operation!="compare-write-state"&&!(operation=="save"&&!saveDispatched)&&initialSafetyHash!=null&&safety.StateHash!=initialSafetyHash)mutationAttempted=true;}
+            // The question always comes before the first change.
+            bool declined=ex.GetBaseException() is WriteDeclinedException;
+            // A step of a write plan sets no lock of its own, otherwise the plan could not take back its earlier steps.
+            // The outer plan checks the live reply, the journal and the full snapshot. Without a verified rollback it sets the lock (FailAttempt).
+            if(safety!=null){if(operation=="save"&&saveDispatched)safety.SaveFailed();else if(!authorizedPlanChild&&personAttempted)safety.PersonOperationFailed();else if(!authorizedPlanChild&&(relationAttempted||knowledgeAttempted||organizeAttempted))safety.RelationOperationFailed();safety.ScanReceipts(Path.GetDirectoryName(session));if(operation!="compare-write-state"&&!(operation=="save"&&!saveDispatched)&&initialSafetyHash!=null&&safety.StateHash!=initialSafetyHash&&!declined)mutationAttempted=true;}
             bool anyMut=mutationAttempted||saveDispatched||personAttempted||relationAttempted||knowledgeAttempted||organizeAttempted;
             result.SetAttribute("ok","false");
+            // A no takes the permission back. Otherwise the same question could come again and again.
+            if(declined&&!anyMut){
+                result.SetAttribute("errorCode","user-declined");
+                lastCheckboxResetReason="user-declined";
+                if(view!=null)view.Declined();
+            }
             result.SetAttribute("mutationAttempted",anyMut?"true":"false");
             result.SetAttribute("failurePhase",anyMut?"during-or-after-mutation":"before-mutation");
             result.AppendChild(reply.CreateElement("error")).InnerText=ex.GetBaseException().Message;
         }
         lastRequestMutationAttempted=mutationAttempted||saveDispatched||personAttempted||relationAttempted||knowledgeAttempted||organizeAttempted;
+        // A batch ends with the first failure and with every new starting point.
+        if(approval!=null&&!authorizedPlanChild&&(!succeeded||operation=="rebaseline-write-state"))approval.End();
         if(finalizeCheckboxReset!=null&&!authorizedPlanChild){
             bool didReset=finalizeCheckboxReset(operation,succeeded,lastRequestMutationAttempted);
             if(succeeded&&new[]{"rebaseline-write-state","save"}.Contains(operation))result.SetAttribute("checkboxAutoReset",didReset?"true":"false");
@@ -1063,13 +1104,22 @@ public static class CitaviMacro
         AtomicSave(reply,Path.Combine(session,requestId+".response.xml"));
         if(captureReply!=null)captureReply(result);
         if(view!=null&&hostProbe)view.HostProbe(succeeded);
-        if(view!=null)view.EndAction(succeeded,result.GetAttribute("errorCode"),result.GetAttribute("saved")=="true",result.GetAttribute("saveRequired")=="true");
+        if(view!=null)view.EndAction(succeeded,result.GetAttribute("errorCode"),result.GetAttribute("saved")=="true",result.GetAttribute("saveRequired")=="true",result.GetAttribute("mutationAttempted")=="true",result["error"]==null?"":result["error"].InnerText);
         return true;
         }finally{if(onOperation!=null)onOperation(operation,succeeded);}
     }
     static bool lastRequestMutationAttempted;
     static bool lastKeepSessionWritesActive;
     static string lastCheckboxResetReason="startup";
+    static Action afterLookup;
+    static string lastCheckboxResetOperation="";
+    internal static object LookupConnection{get{return afterLookup;}}
+    // An expired lookup counts as a failed change until it has ended without one. Any other failure and any other connection keep their status.
+    internal static void LookupEnded(object connection){
+        if(!ReferenceEquals(connection,afterLookup)||lastCheckboxResetOperation!="lookup-identifier"||lastCheckboxResetReason!="mutation-failure")return;
+        lastCheckboxResetReason="lookup-ended-unchanged";
+        if(afterLookup!=null)afterLookup();
+    }
     public static void ResetWritePermission(CheckBox checkbox,string operation){ResetWritePermission(checkbox,operation,true);}
     public static void ResetWritePermission(CheckBox checkbox,string operation,bool succeeded){ResetWritePermission(checkbox,operation,succeeded,null,false,false,true);}
     public static bool ResetWritePermission(CheckBox checkbox,string operation,bool succeeded,CheckBox keepSessionWrites,bool permanentSaveBlocked=false,bool comparisonRequired=false,bool mutationAttempted=true){
@@ -1094,6 +1144,7 @@ public static class CitaviMacro
             checkbox.Checked=false;
             if(keepSessionWrites!=null)keepSessionWrites.Checked=false;
             lastCheckboxResetReason=permanentSaveBlocked?"permanent-save-blocked":(!succeeded?"mutation-failure":"comparison-required");
+            lastCheckboxResetOperation=operation;
             return true;
         }
         if(keepSessionWrites!=null&&keepSessionWrites.Checked)return false;
@@ -1159,26 +1210,29 @@ public static class CitaviMacro
         var project=shell==null?null:shell.Project;
         try {CheckAllowed(project);} catch(Exception ex) {RecordStartupRejection(project,Root,ex);string opened=project==null||project.IsDisposed?"Kein Projekt":project.Name;
             MessageBox.Show("Die Brücke kann dieses Projekt nicht öffnen.\nErwartet · "+AllowedName+"\nGeöffnet · "+opened+
-                "\nÖffne das erwartete Projekt oder richte die Verbindung für dieses Projekt neu ein.");return;}
+                "\nÖffne das erwartete Projekt oder richte die Verbindung für dieses Projekt neu ein.","Citavi Bridge");return;}
         string token=Guid.NewGuid().ToString("N"), key=project.Key, projectPath=ProjectPath(project);
-        if(String.IsNullOrEmpty(key)) {MessageBox.Show("Der Projektschlüssel fehlt. Öffne das Projekt erneut und starte die Brücke.");return;}
+        if(String.IsNullOrEmpty(key)) {MessageBox.Show("Der Projektschlüssel fehlt. Öffne das Projekt erneut und starte die Brücke.","Citavi Bridge");return;}
         IDisposable projectLock;
         try {projectLock=AcquireProjectLock(projectPath);}
-        catch {MessageBox.Show("Die Brücke ist bereits offen oder die Projektsperre fehlt. Wechsle zum vorhandenen Fenster oder prüfe die Schreibrechte.");return;}
+        catch {MessageBox.Show("Die Brücke ist bereits offen oder die Projektsperre fehlt. Wechsle zum vorhandenen Fenster oder prüfe die Schreibrechte.","Citavi Bridge");return;}
         using(projectLock) {
         Directory.CreateDirectory(Root);
         // This lock is held for the entire bridge lifetime, including across Citavi processes.
         FileStream sessionLock;
         try {sessionLock=new FileStream(Path.Combine(Root,"testproject.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
-        catch {MessageBox.Show("Die Brücke ist schon offen. Wechsle zum vorhandenen Fenster oder schliesse es.");return;}
+        catch {MessageBox.Show("Die Brücke ist schon offen. Wechsle zum vorhandenen Fenster oder schliesse es.","Citavi Bridge");return;}
         using(sessionLock)
         using(var form=new Form())
         using(var timer=new BridgeRequestPump(form)) {
             try {string rej=Path.Combine(Root,"last-startup-rejection.xml");if(File.Exists(rej))File.Delete(rej);} catch {}
             string session=Path.Combine(Root,token);Directory.CreateDirectory(session);
             bool processing=false;
-            form.FormClosing+=delegate(object sender,FormClosingEventArgs e) {if(processing)e.Cancel=true;};
+            BridgeWindow window=null;
+            form.FormClosing+=delegate(object sender,FormClosingEventArgs e) {if(!processing)return;e.Cancel=true;if(window!=null)window.CloseWhenDone();};
             bool cloud=project.ProjectType==ProjectType.DesktopCloud;
+            if(activeCloudSafety!=null)activeCloudSafety.Retire();
+            string safetyError="";
             activeCloudSafety=null;
             if(RequirePlan){
                 try{
@@ -1186,9 +1240,13 @@ public static class CitaviMacro
                     var processInfo=System.Diagnostics.Process.GetCurrentProcess();
                     activeCloudSafety=new CloudWriteSafety(safetyRoot,key,projectPath,processInfo.Id+":"+processInfo.StartTime.ToUniversalTime().ToString("o")+":"+token,LocalWrites);
                     activeCloudSafety.ScanReceipts(Root);
-                }catch(Exception ex){activeCloudSafety=null;MessageBox.Show("Schreiben gesperrt. Prüfe die Sicherheitsdaten und öffne die Verbindung erneut.\n"+ex.Message);}
+                }catch(Exception ex){activeCloudSafety=null;safetyError=ex.Message;}
             }
-        var window=new BridgeWindow(form,project.Name,projectPath,key,token,project.References.Count,cloud,RequirePlan||LocalMode=="LocalTest",CloudOriginalWritesEnabled||LocalWrites,BridgeVersion);
+        window=new BridgeWindow(form,project.Name,projectPath,key,token,project.References.Count,cloud,RequirePlan||LocalMode=="LocalTest",CloudOriginalWritesEnabled||LocalWrites,BridgeVersion);
+        window.StartProblem(safetyError);
+        UntestedVersionConfirmed=false;
+        window.ConfirmWrites=delegate{return ConfirmUntestedVersion(delegate(string question){
+            return MessageBox.Show(form,question,"Ungeprüfte Citavi-Version",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes;});};
         var writes=window.Writes;var keepWrites=window.KeepWrites;
         lastCheckboxResetReason="startup";lastKeepSessionWritesActive=false;
         Action updateView=delegate{
@@ -1196,6 +1254,7 @@ public static class CitaviMacro
                 activeCloudSafety!=null&&activeCloudSafety.ComparisonRequired&&!activeCloudSafety.InitialPlanBinding);
         };
         updateView();
+        afterLookup=delegate{if(!form.IsDisposed){window.PermissionReset(lastCheckboxResetReason);updateView();}};
             var manifest=new XmlDocument(); manifest.LoadXml("<bridge/>");
             var m=manifest.DocumentElement;
             m.SetAttribute("version","6");m.SetAttribute("attemptProtocol","1");m.SetAttribute("session",token);m.SetAttribute("directory",session);
@@ -1229,15 +1288,18 @@ public static class CitaviMacro
                         lastKeepSessionWritesActive=keepWrites.Checked;
                         Func<string,bool,bool,bool> finalizeReset=delegate(string fOp,bool fOk,bool fMut){
                             resetFinalized=true;
+                            // The answer for a batch covers its later imports, so their permission outlasts the saves in between.
+                            if(fOk&&fOp=="save"&&window.Approval.Pending&&(activeCloudSafety==null||!activeCloudSafety.PermanentSaveBlocked&&!activeCloudSafety.ComparisonRequired))return false;
                             bool reset=ResetWritePermission(writes,fOp,fOk,keepWrites,activeCloudSafety!=null&&activeCloudSafety.PermanentSaveBlocked,activeCloudSafety!=null&&activeCloudSafety.ComparisonRequired,fMut);
                             if(reset)window.PermissionReset(lastCheckboxResetReason);return reset;
                         };
                         try{window.Busy(true);await ProcessRequestAsync(project,path,session,token,key,projectPath,writes.Checked,delegate{return writes.Checked;},delegate(string op,bool ok){claimed=true;claimedOperation=op;claimedOk=ok;},finalizeReset,delegate{return window.Pdf.Checked;},window);}
                         finally{window.ResumeEditing();window.Busy(false);if(claimed&&!resetFinalized&&ResetWritePermission(writes,claimedOperation,claimedOk,keepWrites,activeCloudSafety!=null&&activeCloudSafety.PermanentSaveBlocked,activeCloudSafety!=null&&activeCloudSafety.ComparisonRequired,lastRequestMutationAttempted))window.PermissionReset(lastCheckboxResetReason);updateView();}
                     }
-                } catch(Exception ex) {processing=false;window.OfflinePdf.Checked=false;writes.Checked=false;keepWrites.Checked=false;timer.Stop();if(!form.IsDisposed){MessageBox.Show(form,"Brücke gestoppt. Prüfe die Verbindung und starte sie neu.\n"+ex.Message);form.Close();}return;}
+                } catch(Exception ex) {processing=false;window.OfflinePdf.Checked=false;writes.Checked=false;keepWrites.Checked=false;timer.Stop();if(!form.IsDisposed){MessageBox.Show(form,"Die Brücke wurde beendet. Starte sie in Citavi neu.\n\n"+ex.Message,"Citavi Bridge");form.Close();}return;}
                 finally {processing=false;}
-                if(!form.IsDisposed)timer.Start();
+                if(form.IsDisposed)return;
+                if(window.CloseRequested)form.Close();else timer.Start();
             };
             form.Shown+=delegate {timer.Start();};
             bool offlinePdf=false;
@@ -1304,6 +1366,93 @@ internal sealed class BridgeRequestPump : IDisposable {
     }
 }
 
+// What the window shows before a change. Text only: values are data, never links, formats or commands.
+public sealed class PlanView : IDisposable {
+    public string Title="Diesen Plan anwenden?",Subject="",Id="",Accept="Anwenden";
+    // Lines without a leading blank are headings.
+    public readonly List<string> Warnings=new List<string>(),Notes=new List<string>(),Body=new List<string>();
+    internal readonly List<IDisposable> Held=new List<IDisposable>();
+    // Repeated after the answer, for sources that cannot be held open during the question.
+    internal Action Recheck=null;
+    public string Text(){
+        var lines=new List<string>();
+        foreach(var part in new[]{Warnings.Select(x=>"!  "+x),Notes,Body.AsEnumerable()}){
+            if(!part.Any())continue;
+            if(lines.Count>0)lines.Add("");
+            lines.AddRange(part);
+        }
+        return String.Join("\n",lines.ToArray());
+    }
+    public void Dispose(){foreach(var x in Held)try{x.Dispose();}catch{} Held.Clear();}
+
+    // Every character that could hide or move text gets a visible form. Inner quotation marks cannot end the value.
+    public static string Shown(string value){
+        var b=new StringBuilder();value=value??"";
+        for(int i=0;i<value.Length;i++){
+            char c=value[i];
+            if(c=='\r'){if(i+1<value.Length&&value[i+1]=='\n')i++;b.Append('↵');continue;}
+            if(c=='\n'||c=='\u2028'||c=='\u2029'||c=='\u0085'){b.Append('↵');continue;}
+            if(c=='\t'){b.Append('⇥');continue;}
+            if(c=='\u00A0'||c=='\u202F'){b.Append('␣');continue;}
+            if(c=='«'){b.Append('‹');continue;}
+            if(c=='»'){b.Append('›');continue;}
+            bool pair=Char.IsHighSurrogate(c)&&i+1<value.Length&&Char.IsLowSurrogate(value[i+1]);
+            var kind=pair?System.Globalization.CharUnicodeInfo.GetUnicodeCategory(value,i):Char.GetUnicodeCategory(c);
+            bool hidden=c!=' '&&(kind==System.Globalization.UnicodeCategory.Control||kind==System.Globalization.UnicodeCategory.Format||
+                kind==System.Globalization.UnicodeCategory.Surrogate||kind==System.Globalization.UnicodeCategory.PrivateUse||
+                kind==System.Globalization.UnicodeCategory.OtherNotAssigned||kind==System.Globalization.UnicodeCategory.SpaceSeparator||
+                c=='\u00AD'||c=='\uFFFC'||c>='\u180B'&&c<='\u180E'||c=='\u034F'||c=='\u115F'||c=='\u1160'||c=='\u17B4'||c=='\u17B5'||c=='\u2800'||c=='\u3164'||c=='\uFFA0'||c>='\uFE00'&&c<='\uFE0F'||
+                pair&&Char.ConvertToUtf32(value,i)>=0xE0000&&Char.ConvertToUtf32(value,i)<=0xE0FFF);
+            if(hidden)b.Append("[U+"+(pair?Char.ConvertToUtf32(value,i):c).ToString("X4",System.Globalization.CultureInfo.InvariantCulture)+"]");
+            else{b.Append(c);if(pair)b.Append(value[i+1]);}
+            if(pair)i++;
+        }
+        return b.ToString();
+    }
+    public static string Quote(string value){return "«"+Shown(value)+"»";}
+    // Only for values that disappear or name an existing entry. New values are always shown in full.
+    public static string QuoteOld(string value){
+        value=value??"";if(value.Length<=300)return Quote(value);
+        int cut=Char.IsHighSurrogate(value[299])?299:300;
+        return Quote(value.Substring(0,cut))+" … und "+(value.Length-cut)+" weitere Zeichen";
+    }
+}
+
+// The answer of the person at the window. It lives in memory only, is used once and cannot be given by an order.
+public sealed class WriteDeclinedException : InvalidOperationException {
+    public WriteDeclinedException():base("Nicht bestätigt. Es wurde nichts geändert. Der Plan wird nicht wiederholt."){}
+}
+public sealed class WriteApproval {
+    internal const int MaxSeconds=120;
+    internal static readonly WriteApproval Refuse=new WriteApproval(delegate{return System.Threading.Tasks.Task.FromResult(false);});
+    readonly Func<PlanView,int,System.Threading.Tasks.Task<bool>> ask;
+    readonly Queue<string> following=new Queue<string>();
+    string previousPlan="";
+    public WriteApproval(Func<PlanView,int,System.Threading.Tasks.Task<bool>> ask){if(ask==null)throw new ArgumentNullException("ask");this.ask=ask;}
+    internal bool Pending{get{return following.Count>0;}}
+    internal void End(){following.Clear();previousPlan="";}
+    // Thinking time in the order. The client waits for it in addition to the running time.
+    internal static int Seconds(XmlElement order){
+        string raw=order.GetAttribute("decisionSeconds");if(raw=="")return MaxSeconds;
+        int n;if(!Int32.TryParse(raw,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out n)||n<10||n>MaxSeconds)
+            throw new InvalidOperationException("Bedenkzeit ausserhalb von 10 bis "+MaxSeconds+" Sekunden.");
+        return n;
+    }
+    internal async System.Threading.Tasks.Task Require(PlanView view,int seconds){
+        End();
+        if(!await ask(view,seconds))throw new WriteDeclinedException();
+    }
+    // One answer covers a batch of imports. The next import counts as shown only if it is the same order
+    // and the project still stands exactly where the import before it ended.
+    internal bool Covers(string orderHash,string safetyPlan){
+        if(!Pending)return false;
+        if(previousPlan==""||safetyPlan!=previousPlan||following.Peek()!=orderHash){End();return false;}
+        following.Dequeue();return true;
+    }
+    internal void Start(IEnumerable<string> orderHashes){foreach(string x in orderHashes)following.Enqueue(x);}
+    internal void Applied(string plan){previousPlan=plan;}
+}
+
 // One view for desktop add-on, portable macro and standalone bridge.
 // The two grants live only on this window. No file or client can enable them.
 public sealed class BridgeWindow {
@@ -1321,7 +1470,7 @@ public sealed class BridgeWindow {
         host=owner;
         var closed=new System.Threading.Tasks.TaskCompletionSource<bool>();
         FormClosingEventHandler closing=delegate(object sender,FormClosingEventArgs e){
-            if(busy||writing)e.Cancel=true;
+            if(busy||writing){e.Cancel=true;Settle(false);feedback.Text="Auftrag läuft noch. Schliesse Citavi danach.";}
             else ownerClosing=true;
         };
         FormClosedEventHandler finished=delegate{
@@ -1346,7 +1495,7 @@ public sealed class BridgeWindow {
             throw new InvalidOperationException("Citavi-Fenster geschlossen. Öffne die Verbindung erneut.");
         if(!writing)return;
         foreach(Form item in Application.OpenForms)
-            if(item!=form&&!item.IsDisposed&&(item.InvokeRequired||(item.Enabled&&item.Visible)))
+            if(item!=form&&item!=detailsForm&&!item.IsDisposed&&(item.InvokeRequired||(item.Enabled&&item.Visible)))
                 throw new InvalidOperationException("Ein weiteres Fenster ist aktiv. Prüfe den Auftrag vor dem nächsten Schreiben.");
     }
     internal void PauseEditing() {
@@ -1357,7 +1506,7 @@ public sealed class BridgeWindow {
         // these exact instances in its finally block, including failed SDK calls.
         var candidates=new List<Form>();
         foreach(Form item in Application.OpenForms) {
-            if(item==form||item.IsDisposed)continue;
+            if(item==form||item==detailsForm||item.IsDisposed)continue;
             if(item.InvokeRequired||item.Modal)
                 throw new InvalidOperationException("Schliesse weitere Citavi-Dialoge vor dem Schreiben.");
             if(item.Visible&&item.Enabled)candidates.Add(item);
@@ -1386,14 +1535,19 @@ public sealed class BridgeWindow {
     readonly Label badge,feedback;
     readonly Form form;
     readonly float scale;
-    readonly List<System.Drawing.Font> fonts=new List<System.Drawing.Font>();
+    readonly Dictionary<int,System.Drawing.Font> fonts=new Dictionary<int,System.Drawing.Font>();
     readonly string details;
     string diagnostic="";
-    static System.Drawing.Color Ink(int hex){return System.Drawing.Color.FromArgb(255,(hex>>16)&255,(hex>>8)&255,hex&255);}
+    // In high contrast Windows decides. Every dark tone is a background here, every light one is text or a border.
+    static System.Drawing.Color Ink(int hex){
+        if(SystemInformation.HighContrast)
+            return ((hex>>16)&255)*3+((hex>>8)&255)*6+(hex&255)<0x44*10?System.Drawing.SystemColors.Window:System.Drawing.SystemColors.WindowText;
+        return System.Drawing.Color.FromArgb(255,(hex>>16)&255,(hex>>8)&255,hex&255);
+    }
     int Px(int n){return (int)Math.Round(n*scale);}
     System.Drawing.Font Face(int size,bool bold){
-        var f=new System.Drawing.Font("Segoe UI",Px(size),bold?System.Drawing.FontStyle.Bold:System.Drawing.FontStyle.Regular,System.Drawing.GraphicsUnit.Pixel);
-        fonts.Add(f);return f;
+        System.Drawing.Font f;int key=bold?-size:size;if(fonts.TryGetValue(key,out f))return f;
+        return fonts[key]=new System.Drawing.Font("Segoe UI",Px(size),bold?System.Drawing.FontStyle.Bold:System.Drawing.FontStyle.Regular,System.Drawing.GraphicsUnit.Pixel);
     }
     T At<T>(Control parent,T control,int x,int y,int w,int h) where T:Control{
         control.SetBounds(Px(x),Px(y),Px(w),Px(h));parent.Controls.Add(control);return control;
@@ -1406,13 +1560,15 @@ public sealed class BridgeWindow {
     readonly Label readState,pdfState,writeState,reason,lastTime,lastText,current,reset,pythonStep,hostStep,readStep;
     readonly Button[] levels=new Button[3];
     readonly Queue<string> events=new Queue<string>();
-    readonly string release;
+    readonly string release,projectName;
     readonly bool originalProject;
     bool connected,blocked,review,missingSafety,busy,changing;
-    string lastCode="–",operation="",title="",pending="";
-    Button Push(string text,int x,int y,int width){
-        var b=At(form,new Button{Text=text,Font=Face(14,false),FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand,
-           UseVisualStyleBackColor=false,BackColor=Ink(0x202020),ForeColor=Ink(0xf1f1f1)},x,y,width,38);
+    string lastCode="–",operation="",title="",pending="",lastPhase="-";
+    Button Push(string text,int x,int y,int width){return Push(form,new Button(),text,x,y,width);}
+    Button Push(Control parent,Button button,string text,int x,int y,int width){
+        button.Text=text;button.Font=Face(14,false);button.FlatStyle=FlatStyle.Flat;button.Cursor=Cursors.Hand;
+        button.UseVisualStyleBackColor=false;button.BackColor=Ink(0x202020);button.ForeColor=Ink(0xf1f1f1);
+        var b=At(parent,button,x,y,width,38);
         b.FlatAppearance.BorderColor=Ink(0x555555);b.FlatAppearance.MouseOverBackColor=Ink(0x303e4c);
         return b;
     }
@@ -1423,8 +1579,8 @@ public sealed class BridgeWindow {
         bool offline=c==OfflinePdf;
         if(offline){area.X+=Px(19);area.Width-=Px(19);}
         using(var brush=new System.Drawing.SolidBrush(c.BackColor))e.Graphics.FillRectangle(brush,area);
-        TextRenderer.DrawText(e.Graphics,c.Text,c.Font,area,Ink(0xb2bcc5),
-            TextFormatFlags.NoPrefix|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|
+        TextRenderer.DrawText(e.Graphics,c.Text,c.Font,area,SystemInformation.HighContrast?System.Drawing.SystemColors.GrayText:Ink(0xb2bcc5),
+            TextFormatFlags.HidePrefix|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|
             (offline?TextFormatFlags.Left:TextFormatFlags.HorizontalCenter));
     }
     void Rule(int y){At(form,new Panel{BackColor=Ink(0x383838)},24,y,512,1);}
@@ -1433,10 +1589,109 @@ public sealed class BridgeWindow {
         var l=Caption(form,"",262,y,274,30,14,0xbebebe);
         l.TextAlign=System.Drawing.ContentAlignment.MiddleRight;return l;
     }
+    // ---- The question before every change ----
+    // The answer comes from this window only: a click on the button, never Enter, never an order.
+    public readonly WriteApproval Approval;
+    System.Threading.Tasks.TaskCompletionSource<bool> question;
+    internal bool CloseRequested;
+    System.Diagnostics.Stopwatch answered;
+    sealed class ConfirmButton:Button {
+        protected override bool IsInputKey(Keys k){return (k&Keys.KeyCode)==Keys.Enter||base.IsInputKey(k);}
+    }
+    void Settle(bool yes){
+        var open=question;if(open==null)return;
+        // Posted, because the answer continues the order and removes the button that was just clicked.
+        form.BeginInvoke(new MethodInvoker(delegate{open.TrySetResult(yes);}));
+    }
+    // Closing while a question is open means no. A running change always ends first.
+    internal void CloseWhenDone(){
+        CloseRequested=true;
+        if(question!=null)Settle(false);
+        else feedback.Text="Auftrag läuft noch. Das Fenster schliesst danach.";
+    }
+    internal void Declined(){
+        changing=true;Writes.Checked=false;KeepWrites.Checked=false;changing=false;Approval.End();
+        PermissionReset("user-declined");
+    }
+    static bool AtEnd(RichTextBox list){
+        return list.ClientSize.Height>0&&list.GetPositionFromCharIndex(list.TextLength).Y+list.Font.Height<=list.ClientSize.Height+list.Font.Height/2;
+    }
+    internal async System.Threading.Tasks.Task<bool> Ask(PlanView view,int seconds){
+        if(question!=null||form.IsDisposed)throw new InvalidOperationException("Es ist bereits eine Frage offen.");
+        question=new System.Threading.Tasks.TaskCompletionSource<bool>();
+        var others=form.Controls.Cast<Control>().ToArray();var focus=form.ActiveControl;var scroll=form.AutoScrollMinSize;bool top=form.TopMost,preview=form.KeyPreview;
+        var watch=System.Diagnostics.Stopwatch.StartNew();
+        KeyEventHandler keys=delegate(object sender,KeyEventArgs e){if(e.KeyCode==Keys.Escape){e.Handled=true;Settle(false);}};
+        Panel sheet=null;
+        using(var clock=new BridgeRequestPump(form))
+        try{
+            form.SuspendLayout();form.AutoScrollPosition=System.Drawing.Point.Empty;form.AutoScrollMinSize=System.Drawing.Size.Empty;
+            foreach(var x in others)x.Visible=false;
+            int width=(int)(form.ClientSize.Width/scale),height=(int)(form.ClientSize.Height/scale);
+            sheet=At(form,new Panel{BackColor=form.BackColor},0,0,width,height);
+            Caption(sheet,view.Title,24,14,width-190,32,20,0xf5f5f5,true);
+            var id=Caption(sheet,view.Id==""?"":"Plan "+view.Id,width-164,18,140,24,13,0xababab);id.TextAlign=System.Drawing.ContentAlignment.MiddleRight;
+            Caption(sheet,view.Subject,24,46,width-48,22,14,0xc8d6df);
+            Caption(sheet,projectName,24,68,width-48,22,13,0xababab);
+            var frame=At(sheet,new Panel{BackColor=Ink(0x262626)},24,98,width-48,height-224);
+            var list=At(frame,new RichTextBox{ReadOnly=true,DetectUrls=false,BorderStyle=BorderStyle.None,ScrollBars=RichTextBoxScrollBars.Vertical,WordWrap=true,
+                Font=Face(14,false),BackColor=Ink(0x262626),ForeColor=Ink(0xe6e6e6),AccessibleName="Was sich ändert"},12,10,width-60,height-240);
+            list.Text=view.Text();Mark(list,view);
+            var hint=Caption(sheet,"",24,height-116,width-48,24,13,0xffcc76);
+            var left=Caption(sheet,"",24,height-92,width-48,22,13,0xb0b0b0);
+            var no=Push(sheet,new Button(),"Abbrechen",24,height-58,200);
+            var yes=Push(sheet,new ConfirmButton(),view.Accept,width-224,height-58,200);yes.Enabled=false;yes.Paint+=Dimmed;yes.BackColor=Ink(0x172c41);yes.ForeColor=Ink(0x91caff);
+            bool read=false,settled=false;
+            Action refresh=delegate{
+                if(settled)return;
+                double gone=watch.Elapsed.TotalSeconds;int rest=(int)Math.Ceiling(seconds-gone);
+                if(rest<=0){settled=true;yes.Enabled=no.Enabled=false;Settle(false);return;}
+                if(!read&&form.WindowState!=FormWindowState.Minimized&&AtEnd(list))read=true;
+                yes.Enabled=read&&gone>=1;
+                hint.Text=read?"":"Bis zum Ende blättern, dann wird «"+view.Accept+"» aktiv.";
+                left.Text="Ohne Antwort wird nach "+rest/60+":"+(rest%60).ToString("00")+" Min. nichts geändert.";
+            };
+            clock.Tick+=delegate{refresh();};
+            no.Click+=delegate{if(settled)return;settled=true;yes.Enabled=no.Enabled=false;Settle(false);};
+            yes.Click+=delegate{
+                if(settled||!yes.Enabled||watch.Elapsed.TotalSeconds>=seconds)return;
+                settled=true;yes.Enabled=no.Enabled=false;Settle(true);
+            };
+            form.KeyPreview=true;form.KeyDown+=keys;
+            form.ResumeLayout(true);sheet.BringToFront();
+            if(form.WindowState==FormWindowState.Minimized)form.WindowState=FormWindowState.Normal;
+            form.TopMost=true;form.Activate();no.Select();
+            LogEvent("Bestätigung angefragt");refresh();clock.Start();
+            bool answer=await question.Task;
+            LogEvent(answer?"Bestätigt":"Nicht bestätigt");
+            return answer;
+        }finally{
+            question=null;answered=System.Diagnostics.Stopwatch.StartNew();
+            if(!form.IsDisposed){
+                clock.Stop();form.KeyDown-=keys;form.KeyPreview=preview;form.TopMost=top;
+                form.SuspendLayout();if(sheet!=null){form.Controls.Remove(sheet);sheet.Dispose();}
+                foreach(var x in others)x.Visible=true;
+                form.AutoScrollMinSize=scroll;form.ResumeLayout(true);
+                if(focus!=null&&!focus.IsDisposed)focus.Select();
+            }
+        }
+    }
+    // Warnings in colour, headings in bold. The marks come from the structure, never from the values.
+    void Mark(RichTextBox list,PlanView view){
+        int at=0,warnings=view.Warnings.Count;string[] lines=list.Text.Split('\n');int body=lines.Length-view.Body.Count;
+        for(int i=0;i<lines.Length;i++){
+            bool warn=i<warnings,head=i>=body&&lines[i]!=""&&lines[i][0]!=' ';
+            if(warn||head){list.Select(at,lines[i].Length);if(warn)list.SelectionColor=Ink(0xffb3a8);else list.SelectionFont=Face(14,true);}
+            at+=lines[i].Length+1;
+        }
+        list.Select(0,0);
+    }
     static string Clock(){return DateTime.Now.ToString("HH:mm:ss");}
     void LogEvent(string safe){if(events.Count>=7)events.Dequeue();events.Enqueue(Clock()+"  "+safe);}
+    public Func<bool> ConfirmWrites;
     void Choose(int level){
         if((busy&&level!=0)||!Writes.Enabled)return;
+        if(level!=0&&ConfirmWrites!=null&&!ConfirmWrites())return;
         changing=true;Writes.Checked=level!=0;KeepWrites.Checked=level==2;changing=false;
         reset.Text="";RefreshState();LogEvent("Schreibstufe "+level);
     }
@@ -1453,7 +1708,7 @@ public sealed class BridgeWindow {
         for(int i=0;i<3;i++){
             var b=levels[i];bool on=selected==i;
             b.Enabled=Writes.Enabled&&(!busy||i==0)&&!missingSafety;
-            b.Text=(on?"✓  ":"")+(string)b.Tag;
+            b.Text=(on?"✓  ":"")+(string)b.Tag;b.AccessibleName="Schreibfreigabe · "+b.Tag+(on?" · gewählt":"");
             b.BackColor=Ink(on?0x172c41:0x222222);b.ForeColor=Ink(on?0x91caff:0xeeeeee);
             b.FlatAppearance.BorderColor=Ink(on?0x366791:0x505050);
         }
@@ -1465,12 +1720,12 @@ public sealed class BridgeWindow {
         bool locked=blocked||missingSafety;
         writeState.Text=locked?"Gesperrt":review?"Neuabgleich nötig":Writes.Checked&&connected?"Bereit":"Aus";
         writeState.ForeColor=Ink(locked?0xff9c88:review?0xffc75f:Writes.Checked&&connected?0x75d895:0xc8c8c8);
-        reason.Text=missingSafety?"Sicherheitsdaten fehlen. Prüfe die Verbindung und öffne die Brücke erneut.":
-            blocked?"Speichern ist gesperrt. Prüfe den letzten Auftrag und die Sicherung vor dem Neuabgleich.":
-            review?"Der Projektstand muss geprüft werden. Bitte die KI um einen Vergleich und danach um den Neuabgleich.":
+        reason.Text=missingSafety?"Schreiben ist gesperrt, weil die Sicherheitsdaten fehlen oder beschädigt sind. Lesen geht weiter. Den Grund findest du unter «Details».":
+            blocked?"Speichern ist gesperrt, weil ein Upload oder Speichern ungeklärt blieb. Prüfe die letzten Änderungen in Citavi und sag der KI: «Hebe die Speichersperre auf.»":
+            review?"Der Projektstand ist noch ungeprüft oder wurde ausserhalb geändert. Sag der KI: «Gleiche den Projektstand neu ab.»":
             !Writes.Enabled?"Diese Verbindung ist nur zum Lesen eingerichtet. PDF-Inhalte gibst du separat frei.":
             selected==0?(originalProject?"Änderungen sind aus. Wähle unten, wie lange du Änderungen am Original erlauben möchtest.":"Änderungen sind aus. Wähle die Dauer der Schreibfreigabe."):
-            selected==1?"Die Freigabe endet nach dem Speichern oder dem Neuabgleich.":"Die Freigabe endet beim Schliessen. Nach Fehlern kann sie früher enden.";
+            selected==1?"Jede Änderung bestätigst du hier. Die Freigabe endet nach dem Speichern oder dem Neuabgleich.":"Jede Änderung bestätigst du hier. Die Freigabe endet beim Schliessen, nach Fehlern auch früher.";
         reason.ForeColor=Ink(locked||review?0xffcc76:0xc8d6df);
         reason.BackColor=Ink(locked||review?0x352b19:0x262d33);
     }
@@ -1486,10 +1741,12 @@ public sealed class BridgeWindow {
         LogEvent(error?"Startfehler":connected?"Verbunden":"Verbindungsprüfung");
         RefreshState();
     }
+    // Reading still works, so the window opens and explains itself instead of stopping the start with a dialog.
+    internal void StartProblem(string message){if(!String.IsNullOrEmpty(message)){diagnostic=message;lastCode="safety-state-unavailable";LogEvent("Sicherheitsdaten nicht lesbar");}}
     public void PermissionReset(string code){
         string why=code=="save"?"gespeichert":code=="rebaseline-write-state"?"Neuabgleich abgeschlossen":
            code=="comparison-required"?"Projektstand prüfen":code=="permanent-save-blocked"?"Speichersperre":
-           code=="mutation-failure"?"Fehler beim Ändern":"Auftrag unklar";
+           code=="mutation-failure"?"Fehler beim Ändern":code=="user-declined"?"nicht bestätigt":code=="lookup-ended-unchanged"?"Suche beendet, nichts geändert":"Auftrag unklar";
         reset.Text="Schreibfreigabe zurückgesetzt · "+why;LogEvent(reset.Text);RefreshState();
     }
     static string Activity(string op){
@@ -1523,10 +1780,12 @@ public sealed class BridgeWindow {
                 (title==""?"":" · "+title);
         current.Refresh();
     }
-    public void EndAction(bool ok,string code,bool saved,bool requiresSave){
-        string op=operation;operation="";current.Text="";string action=Activity(op);
+    public void EndAction(bool ok,string code,bool saved,bool requiresSave,bool changed=false,string message=""){
+        string op=operation;operation="";
+        // Only an order that changes the project can leave it changed. Reading simply fails.
+        bool change=writing||new[]{"apply-write-plan","save","rebaseline-write-state"}.Contains(op);current.Text="";string action=Activity(op);
         if(!ok){
-            lastCode=code=="pdf-read-disabled"?"pdf-read-disabled":code=="plan-drift"?"plan-drift":
+            lastCode=code=="pdf-read-disabled"?"pdf-read-disabled":code=="plan-drift"?"plan-drift":code=="user-declined"?"user-declined":
                 code=="invalid-reference-type"?"invalid-reference-type":"request-failed";
             if(op=="status")Connection("Fehler","Lesetest fehlgeschlagen. Prüfe das Projekt und verbinde erneut.",true);
             if(op=="status")lastCode="status-failed";
@@ -1536,18 +1795,23 @@ public sealed class BridgeWindow {
         if(ok&&op=="save")pending="";
         if(ok&&(op=="status"||op=="pdf-index-catalog"||op=="snapshot")&&lastTime.Text!="Letzte Aktion")return;
         lastTime.Text="Letzte Aktion    "+Clock();
-        string outcome=!ok?"fehlgeschlagen":saved?"gespeichert":requiresSave?"Speichern ausstehend":"abgeschlossen";
+        string outcome=code=="user-declined"?"nicht bestätigt, nichts geändert":
+            !ok?(!change?"fehlgeschlagen":changed?"Ausgang unklar, bitte in Citavi prüfen":"abgelehnt, nichts geändert"):saved?"gespeichert":requiresSave?"Speichern ausstehend":"abgeschlossen";
         lastText.Text=(ok&&saved&&op=="save"?"Gespeichert":action+" · "+outcome)+(title==""?"":" · "+title);
         lastText.ForeColor=Ink(ok?0xf1f1f1:0xffb3a8);
+        lastPhase=ok?"-":!change?"beim Lesen":changed?"nach Beginn der Änderung":"vor der Änderung";
+        // The reason stays in this window. The copied diagnosis never contains it, because it can name titles and paths.
+        if(!ok&&op!="status"){diagnostic=(message??"").Replace("\r\n","\n").Replace("\n","\r\n");feedback.Text=code=="user-declined"?"Die KI erfährt, dass du abgelehnt hast.":(message??"").Replace('\r',' ').Replace('\n',' ');}
+        else if(ok&&op!="status"){diagnostic="";feedback.Text="";}
         LogEvent(action+" · "+outcome);
     }
     public string SafeReport(){
         return "Citavi Bridge "+release+"\r\nLesen · "+readState.Text+"\r\nPDF · "+pdfState.Text+
-            "\r\nSchreiben · "+writeState.Text+"\r\nLetzter Fehlercode · "+lastCode+
+            "\r\nSchreiben · "+writeState.Text+"\r\nLetzter Fehlercode · "+lastCode+"\r\nZeitpunkt · "+lastPhase+
             "\r\nProtokoll\r\n"+String.Join("\r\n",events.ToArray());
     }
     public BridgeWindow(Form window,string name,string path,string key,string session,int count,bool cloud,bool writable,bool original,string version){
-        form=window;release=version;originalProject=original;
+        form=window;release=version;projectName=name;originalProject=original;Approval=new WriteApproval(Ask);
         form.SuspendLayout();form.AutoScaleMode=AutoScaleMode.None;form.AutoScroll=true;
         form.FormBorderStyle=FormBorderStyle.FixedDialog;form.MaximizeBox=false;form.MinimizeBox=true;
         form.ShowIcon=false;form.StartPosition=FormStartPosition.CenterScreen;form.BackColor=Ink(0x1e1e1e);
@@ -1577,10 +1841,10 @@ public sealed class BridgeWindow {
         Writes=new CheckBox{Enabled=writable};KeepWrites=new CheckBox{Enabled=false};
         string[] labels={"Nein","Bis zum Speichern","Ganze Sitzung"};
         for(int i=0;i<3;i++){
-            int level=i;var b=Push(labels[i],24+i*174,335,164);b.Paint+=Dimmed;b.Tag=labels[i];b.AccessibleName=labels[i];
+            int level=i;var b=Push(labels[i],24+i*174,335,164);b.Paint+=Dimmed;b.Tag=labels[i];
             b.Click+=delegate{Choose(level);};levels[i]=b;
         }
-        Writes.CheckedChanged+=delegate{KeepWrites.Enabled=Writes.Checked;if(!Writes.Checked)KeepWrites.Checked=false;if(!changing)RefreshState();};
+        Writes.CheckedChanged+=delegate{KeepWrites.Enabled=Writes.Checked;if(!Writes.Checked){KeepWrites.Checked=false;Approval.End();}if(!changing)RefreshState();};
         KeepWrites.CheckedChanged+=delegate{if(!changing)RefreshState();};
         Pdf.CheckedChanged+=delegate{if(!Pdf.Checked)OfflinePdf.Checked=false;Busy(busy);};
         Rule(390);
@@ -1593,12 +1857,16 @@ public sealed class BridgeWindow {
         pythonStep=Caption(form,"○  Laufzeit prüfen",284,520,252,23,13,0xc2c2c2);
         hostStep=Caption(form,"○  Claude oder KI-Client verbinden",24,546,256,23,13,0xc2c2c2);
         readStep=Caption(form,"○  Erster Lesetest ausstehend",284,546,252,23,13,0xc2c2c2);
-        var copy=Push("Diagnose kopieren",24,588,164);
+        var copy=Push("Diagnose &kopieren",24,588,164);
         copy.Click+=delegate{try{Clipboard.SetText(SafeReport());feedback.Text="Diagnose ohne Projekt- und Kontodaten kopiert.";}
             catch{feedback.Text="Zwischenablage belegt. Bitte erneut kopieren.";}};
-        var info=Push("Details",198,588,104);info.Click+=delegate{ShowDetails();};
-        var stop=Push("Verbindung beenden",330,588,206);stop.Click+=delegate{form.Close();};
-        form.Tag=this;form.Disposed+=delegate{Writes.Dispose();KeepWrites.Dispose();foreach(var f in fonts)f.Dispose();};
+        var info=Push("&Details",198,588,104);info.Click+=delegate{ShowDetails();};
+        var stop=Push("Verbindung &beenden",330,588,206);stop.Click+=delegate{
+            // The second click of a double click on the answer lands here.
+            if(answered!=null&&answered.ElapsedMilliseconds<1000)return;
+            form.Close();
+        };
+        form.Tag=this;form.Disposed+=delegate{Writes.Dispose();KeepWrites.Dispose();foreach(var f in fonts.Values)f.Dispose();};
         Connection("Geöffnet","Bitte den ersten Lesetest über den KI-Client starten.");
         form.ResumeLayout(true);
     }
@@ -1607,14 +1875,18 @@ public sealed class BridgeWindow {
             ForeColor=System.Drawing.SystemColors.WindowText,BackColor=System.Drawing.SystemColors.Window,
             Text=details+(diagnostic==""?"":"\r\n\r\nDiagnose\r\n"+diagnostic)};
     }
-    void ShowDetails(){
-        using(var dialog=new Form{Text="Sitzungsdetails",StartPosition=FormStartPosition.CenterParent,ShowIcon=false,
-                ClientSize=new System.Drawing.Size(Px(540),Px(346)),MinimizeBox=false,MaximizeBox=false}){
-            using(var font=new System.Drawing.Font("Segoe UI",10)){
-                var box=CreateDetailsBox(font);
-                dialog.Controls.Add(box);box.Select(0,0);dialog.ShowDialog(form);
-            }
-        }
+    // Read-only text, never modal: a modal dialog would stop a running order and re-enable the locked Citavi window on closing.
+    Form detailsForm;
+    internal void ShowDetails(){
+        if(detailsForm!=null&&!detailsForm.IsDisposed)detailsForm.Close();
+        var font=new System.Drawing.Font("Segoe UI",10);
+        var dialog=detailsForm=new Form{Text="Sitzungsdetails",StartPosition=FormStartPosition.Manual,ShowIcon=false,ShowInTaskbar=false,KeyPreview=true,
+            ClientSize=new System.Drawing.Size(Px(540),Px(346)),MinimizeBox=false,MaximizeBox=false,Opacity=form.Opacity,
+            Location=new System.Drawing.Point(form.Left+Px(10),form.Top+Px(80))};
+        var box=CreateDetailsBox(font);dialog.Controls.Add(box);box.Select(0,0);
+        dialog.KeyDown+=delegate(object sender,KeyEventArgs e){if(e.KeyCode==Keys.Escape)dialog.Close();};
+        dialog.Disposed+=delegate{font.Dispose();};
+        dialog.Show(form);
     }
 }
 
@@ -2259,6 +2531,21 @@ public static class CitaviChapterCategories
         var e=d.CreateElement("created");e.SetAttribute("id",category.Id.ToString());e.SetAttribute("name",category.Name);e.SetAttribute("parentId",parent==null?"":parent.Id.ToString());e.SetAttribute("rollback","pending");d.DocumentElement.AppendChild(e);
         created.Add(new Created {Category=category,Parent=parent,Entry=e});CitaviMacro.AtomicSave(d,journalPath);
     }
+    // Only what the order really uses may be in it. Anything else would be shown in the window but not carried out.
+    internal static void CheckShape(System.Xml.XmlElement c) {
+        string op=c.GetAttribute("operation");
+        foreach(System.Xml.XmlElement row in c.SelectNodes("*")){
+            Exact(row,op=="rename-categories"?new[]{"id","expectedName","newName"}:op=="assign-categories"?new[]{"id","title","expectedCategories"}:new[]{"key"},op=="rename-categories"?null:op=="assign-categories"?"category":"segment");
+            foreach(System.Xml.XmlElement part in row.SelectNodes("*")){
+                Exact(part,part.Name=="category"?new[]{"id"}:new string[0],null);
+                if(part.Name=="category"&&part.InnerText.Trim()!="")throw new System.InvalidOperationException("Unbekannte Angabe im Kategorienauftrag.");
+            }
+        }
+    }
+    static void Exact(System.Xml.XmlElement e,string[] attributes,string child) {
+        foreach(System.Xml.XmlAttribute a in e.Attributes)if(!attributes.Contains(a.Name)&&a.Name!="xml:space")throw new System.InvalidOperationException("Unbekannte Angabe im Kategorienauftrag: "+a.Name);
+        foreach(System.Xml.XmlElement x in e.SelectNodes("*"))if(x.Name!=child)throw new System.InvalidOperationException("Unbekannte Angabe im Kategorienauftrag: "+x.Name);
+    }
     public static void CreatePaths(SwissAcademic.Citavi.Project p,System.Xml.XmlElement c,System.Xml.XmlElement result,bool writes,string journalPath,System.Action<int> injectFailure) {
         if(!writes)throw new System.Exception("Schreibfreigabe fehlt.");
         CitaviMacro.EnsureNewJournal(journalPath);
@@ -2401,6 +2688,11 @@ public sealed class CloudWriteSafety {
                 S.SetAttribute("permanentSaveBlocked","true");S.SetAttribute("reason",priorCommand!=null&&!CitaviWritePlans.HasPdfUpload(priorCommand)?"unresolved-import-plan-at-restart":"unresolved-pdf-plan-at-restart");
             }
         }
+        // Another Citavi process may have lost the unsaved changes of an open plan.
+        if((outcome=="attempted"||outcome=="completed-sdk")&&CitaviProcess(S.GetAttribute("processIdentity"))!=CitaviProcess(processIdentity))
+            S.SetAttribute("activePlanFromEarlierProcess","true");
+        if(!PermanentSaveBlocked&&S.GetAttribute("activePlanFromEarlierProcess")=="true"&&(outcome=="attempted"||(outcome=="completed-sdk"&&S.GetAttribute("saveAttempted")=="true")))
+            S.SetAttribute("activeOutcome","failed-or-unknown");
         // Stronger than trying to infer recovery from SDK dirty=false: every macro start
         // needs a comparison. Reopening the macro never releases a permanent upload lock.
         // v0.6.9: Preserve <24h archive anchor metadata across restart; it remains unusable
@@ -2410,6 +2702,8 @@ public sealed class CloudWriteSafety {
         S.SetAttribute("comparisonExactCheckpointVerified","false");
         S.SetAttribute("cleanClose","false");Save();ScanReceipts();
     }
+    // The identity ends with the session token of the bridge window. The part before it names the Citavi process.
+    static string CitaviProcess(string identity){int cut=(identity??"").LastIndexOf(':');return cut<0?identity??"":identity.Substring(0,cut);}
     void FailCorruptPlanEvidence(bool persistLock,string reason,string message){
         if(persistLock){
             S.SetAttribute("comparisonRequired","true");
@@ -2512,6 +2806,7 @@ public sealed class CloudWriteSafety {
             VerifyCommittedEvidenceFiles(expectedSha,!inSession,inSession);
             return;
         }
+        if(!inSession&&RestoreReplacedPlan(planFile,expectedSha))return;
         if(S.GetAttribute("preCommitPlanId")!=PlanId)return;
         string preSha=S.GetAttribute("preCommitPlanSha256");
         if(String.IsNullOrEmpty(preSha)||!System.Text.RegularExpressions.Regex.IsMatch(preSha,@"\A[a-f0-9]{64}\z"))return;
@@ -2525,6 +2820,19 @@ public sealed class CloudWriteSafety {
         if(CitaviPdfImport.Hash(planFile)!=expectedSha)throw new InvalidOperationException("Unterbrochener Plan-Commit konnte nicht abgeschlossen werden; nur Lesen erlaubt.");
         try{File.Delete(postCommit);}catch{}
     }
+    // Citavi ended after the next plan file was written and before the state named it. That plan never took effect.
+    // The state still names the previous plan by hash, so exactly that preserved file is put back. The comparison stays required.
+    bool RestoreReplacedPlan(string planFile,string expectedSha){
+        string previous=Path.Combine(directory,ReplacedPlan);
+        if(!File.Exists(planFile)||!File.Exists(previous))return false;
+        XmlElement next;try{next=CitaviMacro.LoadXml(planFile).DocumentElement;}catch{return false;}
+        Guid id;
+        if(next.Name!="comparisonPlan"||!Guid.TryParseExact(next.GetAttribute("id"),"N",out id)||next.GetAttribute("id")==PlanId||next.GetAttribute("projectKey")!=key||next.GetAttribute("projectPath")!=projectPath)return false;
+        byte[] bytes=File.ReadAllBytes(previous);
+        if(BytesHash(bytes)!=expectedSha)return false;
+        CitaviMacro.AtomicSaveBytes(bytes,planFile);
+        return true;
+    }
     void ValidatePlan(){ValidatePlan(true);}
     void ValidatePlan(bool inSession){
         if(PlanId=="")return;
@@ -2535,7 +2843,8 @@ public sealed class CloudWriteSafety {
         if(e.Name!="comparisonPlan"||e.GetAttribute("id")!=PlanId||e.GetAttribute("projectKey")!=key||e.GetAttribute("projectPath")!=projectPath||e.SelectNodes("CitaviExchangeData").Count!=1)throw new InvalidOperationException("Planbindung stimmt nicht.");
         VerifyCommittedEvidenceFiles(expectedSha,false,inSession);
     }
-    void Save(){S.SetAttribute("updatedUtc",DateTime.UtcNow.ToString("o"));CitaviMacro.AtomicSave(state,statePath);stateHash=CitaviPdfImport.Hash(statePath);}
+    void Save(){S.SetAttribute("updatedUtc",DateTime.UtcNow.ToString("o"));Store();}
+    void Store(){CitaviMacro.AtomicSave(state,statePath);stateHash=CitaviPdfImport.Hash(statePath);}
     void RequireState(){if(!File.Exists(statePath)||CitaviPdfImport.Hash(statePath)!=stateHash)throw new InvalidOperationException("Sicherheitsbeleg fehlt oder wurde waehrend der Sitzung geaendert; nur Lesen erlaubt.");}
     public void RequireMutation(){
         RequireState();
@@ -2588,6 +2897,15 @@ public sealed class CloudWriteSafety {
         el.SetAttribute("attachmentMappingVerified","true");
         el.SetAttribute("crcVerified","true");
         return el;
+    }
+    // False when there is no earlier checkpoint or only Citavi's own cloud revision has moved.
+    internal bool DiffersFromCheckpoint(XmlElement actual,out XmlElement drift){
+        drift=null;if(PlanId=="")return false;
+        XmlElement expected;
+        try{expected=StoredCheckpointSnapshot();}catch(InvalidOperationException){return true;}
+        if(SnapshotHash(expected)==SnapshotHash(actual)||SameAfterCloudRevisionAdvance(expected,actual))return false;
+        try{drift=SnapshotDrift(new XmlDocument(),expected,actual);}catch(InvalidOperationException){}
+        return true;
     }
     internal XmlElement BuildDriftSummary(XmlDocument owner,XmlElement actual){
         return SnapshotDrift(owner,StoredCheckpointSnapshot(),actual);
@@ -2710,6 +3028,32 @@ public sealed class CloudWriteSafety {
     public void BlockUpload(string reason){ClearArchiveAnchorAttrs();S.SetAttribute("permanentSaveBlocked","true");S.SetAttribute("comparisonRequired","true");S.SetAttribute("reason",reason);Save();}
     public void PersonOperationFailed(){ClearArchiveAnchorAttrs();S.SetAttribute("comparisonRequired","true");S.SetAttribute("reason","person-operation-failed-mandatory-plan-comparison");Save();}
     public void RelationOperationFailed(){ClearArchiveAnchorAttrs();S.SetAttribute("comparisonRequired","true");S.SetAttribute("reason","relation-operation-failed-mandatory-plan-comparison");Save();}
+    // The lock is durable, so a restart during the lookup keeps it. Its own reason tells it apart from any other lock.
+    // The result says whether the lock was taken back. That needs every value it set to be untouched.
+    internal Func<bool> HoldForPendingLookup(){
+        if(ComparisonRequired)return delegate{return false;};
+        var before=Values();
+        ClearArchiveAnchorAttrs();S.SetAttribute("comparisonRequired","true");S.SetAttribute("reason","identifier-lookup-pending-mandatory-plan-comparison");Save();
+        var held=Values();
+        return delegate{
+            RequireState();var now=Values();
+            var own=before.Keys.Union(held.Keys).Where(name=>Value(before,name)!=Value(held,name)).ToList();
+            if(retired||own.Any(name=>name!="updatedUtc"&&Value(now,name)!=Value(held,name)))return false;
+            if(Value(now,"updatedUtc")!=Value(held,"updatedUtc"))own.Remove("updatedUtc");
+            // Same values in the same order give the same file, so an unchanged state is recognised as such.
+            SetValues(before.Keys.Union(now.Keys).ToDictionary(name=>name,name=>Value(own.Contains(name)?before:now,name)));
+            try{Store();}catch{SetValues(now);throw;}
+            return true;
+        };
+    }
+    Dictionary<string,string> Values(){return S.Attributes.Cast<XmlAttribute>().ToDictionary(a=>a.Name,a=>a.Value);}
+    static string Value(Dictionary<string,string> values,string name){string value;return values.TryGetValue(name,out value)?value:null;}
+    void SetValues(Dictionary<string,string> values){S.RemoveAllAttributes();foreach(var a in values)if(a.Value!=null)S.SetAttribute(a.Key,a.Value);}
+    // The lookup may end long after its connection. Only the connection that owns the state file may still write to it.
+    internal void LookupChangedProject(){if(retired)return;RequireState();RelationOperationFailed();}
+    // A new connection reads the state anew. The old one must not write to it any more.
+    bool retired;
+    internal void Retire(){retired=true;}
     public void SaveFailed(){ClearArchiveAnchorAttrs();if(S.GetAttribute("activeOutcome")=="completed-sdk"&&S.GetAttribute("saveAttempted")=="true"){var priorAttempt=ActiveAttempt(S.GetAttribute("activePlanHash"));var priorCommand=(XmlElement)priorAttempt.SelectSingleNode("/writeAttempt/writePlan/command");if(priorCommand==null||CitaviWritePlans.HasPdfUpload(priorCommand)||CitaviWritePlans.HasImportRecord(priorCommand)){BlockUpload(priorCommand!=null&&!CitaviWritePlans.HasPdfUpload(priorCommand)?"unresolved-import-save-failed":"unresolved-pdf-save-failed");return;}}S.SetAttribute("comparisonRequired","true");S.SetAttribute("reason","save-failed-mandatory-plan-comparison");Save();}
     public void ObserveUploadTask(string status,bool pending,string error){
         if(pending||!String.IsNullOrEmpty(error)||!new[]{"none","Completed","CompletedAndHold"}.Contains(status))BlockUpload("open-or-failed-upload-task");
@@ -2822,6 +3166,14 @@ public sealed class CloudWriteSafety {
             }
         }
     }
+    // The first version of each plan stays as evidence. The exact file that is replaced next is needed if Citavi ends before the state is written.
+    void PreserveReplacedPlan(string file){
+        if(!File.Exists(file))return;
+        string first=Path.Combine(directory,"safety-plan-"+PlanId+".xml");
+        if(!File.Exists(first))File.Copy(file,first,false);
+        CitaviMacro.AtomicSaveBytes(File.ReadAllBytes(file),Path.Combine(directory,ReplacedPlan));
+    }
+    const string ReplacedPlan="safety-plan-replaced.xml";
     // This API accepts an operator-reviewed expected snapshot, never an auto-adopted
     // current snapshot. Once stopped/restarted, an existing plan cannot be replaced.
     public void BindPlan(XmlDocument plan,string expectedSha256){
@@ -2833,8 +3185,14 @@ public sealed class CloudWriteSafety {
         string hash=TextHash(plan.OuterXml);if(hash!=expectedSha256)throw new InvalidOperationException("Plan-SHA256 stimmt nicht.");
         string file=Path.Combine(directory,"safety-plan.xml");
         // Preserve old plan bytes as immutable evidence before replacement.
-        if(File.Exists(file)){string old=Path.Combine(directory,"safety-plan-"+PlanId+".xml");if(!File.Exists(old))File.Copy(file,old,false);}
+        PreserveReplacedPlan(file);
         CitaviMacro.AtomicSave(plan,file);S.SetAttribute("planId",p.GetAttribute("id"));S.SetAttribute("planFileSha256",CitaviPdfImport.Hash(file));S.RemoveAttribute("preCommitPlanId");S.RemoveAttribute("preCommitPlanSha256");S.RemoveAttribute("pendingCommitPlanId");S.RemoveAttribute("pendingCommitPlanSha256");S.RemoveAttribute("saveCommitObservedPlanId");S.SetAttribute("comparisonRequired","true");Save();
+    }
+    // Citavi was closed before the plan was saved. The comparison has not confirmed the plan, so an archive may replace it.
+    bool UnsavedPlanOfEarlierProcess(){
+        if(!ComparisonRequired||S.GetAttribute("activeOutcome")!="completed-sdk"||S.GetAttribute("activePlanFromEarlierProcess")!="true")return false;
+        var command=(XmlElement)ActiveAttempt(S.GetAttribute("activePlanHash")).SelectSingleNode("/writeAttempt/writePlan/command");
+        return command!=null&&!CitaviWritePlans.HasPdfUpload(command)&&!CitaviWritePlans.HasImportRecord(command);
     }
     // Explicit operator-initiated rebaseline after legitimate external UI edits.
     // Never clears PermanentSaveBlocked, never bypasses unfinished/unsaved plans, and always preserves prior safety-plan-<oldId>.xml.
@@ -2845,14 +3203,14 @@ public sealed class CloudWriteSafety {
         if(S.GetAttribute("pendingCommitPlanId")==PlanId)throw new InvalidOperationException("Offener Plan-Commit vorhanden; Neuabgleich nicht zulaessig.");
         ValidatePlan();
         string outcome=S.GetAttribute("activeOutcome");
-        bool canRebaseline=(outcome=="saved-sdk"&&S.GetAttribute("saveAttempted")=="true")||outcome=="failed-or-unknown"||outcome=="recovered-exact"||outcome=="rebaselined";
+        bool canRebaseline=(outcome=="saved-sdk"&&S.GetAttribute("saveAttempted")=="true")||outcome=="failed-or-unknown"||outcome=="recovered-exact"||outcome=="rebaselined"||UnsavedPlanOfEarlierProcess();
         if(!canRebaseline)throw new InvalidOperationException("Neuabgleich nur nach vollstaendig gespeichertem Plan (saved-sdk) oder geklaertem Nicht-Import-Abbruch zulaessig.");
         var p=plan==null?null:plan.DocumentElement;Guid id;
         if(p==null||p.Name!="comparisonPlan"||!Guid.TryParseExact(p.GetAttribute("id"),"N",out id)||p.GetAttribute("projectKey")!=key||p.GetAttribute("projectPath")!=projectPath||p.SelectNodes("CitaviExchangeData").Count!=1)throw new InvalidOperationException("Gepruefter Plan passt nicht zum Projekt.");
         string hash=TextHash(plan.OuterXml);if(hash!=expectedSha256)throw new InvalidOperationException("Plan-SHA256 stimmt nicht.");
         string oldPlanId=PlanId;
         string file=Path.Combine(directory,"safety-plan.xml");
-        if(File.Exists(file)){string old=Path.Combine(directory,"safety-plan-"+oldPlanId+".xml");if(!File.Exists(old))File.Copy(file,old,false);}
+        PreserveReplacedPlan(file);
         CitaviMacro.AtomicSave(plan,file);
         S.SetAttribute("planId",p.GetAttribute("id"));S.SetAttribute("planFileSha256",CitaviPdfImport.Hash(file));
         S.RemoveAttribute("preCommitPlanId");S.RemoveAttribute("preCommitPlanSha256");
@@ -2878,7 +3236,7 @@ public sealed class CloudWriteSafety {
         string oldPlanId=PlanId;
         string oldReason=S.GetAttribute("reason");
         string file=Path.Combine(directory,"safety-plan.xml");
-        if(oldPlanId!=""&&File.Exists(file)){string old=Path.Combine(directory,"safety-plan-"+oldPlanId+".xml");if(!File.Exists(old))File.Copy(file,old,false);}
+        if(oldPlanId!="")PreserveReplacedPlan(file);
         CitaviMacro.AtomicSave(plan,file);
         AcknowledgeProblematicReceipts(directory);
         if(!String.IsNullOrEmpty(receiptsRoot))AcknowledgeProblematicReceipts(receiptsRoot);
@@ -3350,6 +3708,8 @@ public sealed class CloudWriteSafety {
     }
     public void RequireSnapshot(XmlDocument current){RequireMutation();Compare(current);}
     internal void RequireSaveSnapshot(XmlDocument current){RequireMutation();Compare(current,true,false);}
+    // Reads only. A comparison writes its result into the state, which must not happen before the answer.
+    internal bool StandsAtCheckpoint(XmlDocument current){return SnapshotHash(StoredCheckpointSnapshot())==SnapshotHash(current.DocumentElement);}
     internal XmlElement StoredCheckpointSnapshot(){
         RequireState();
         ValidatePlan();
@@ -3374,11 +3734,15 @@ public sealed class CloudWriteSafety {
     }
     XmlDocument ActiveAttempt(string hash){RequireState();string file=AttemptFile(S.GetAttribute("activePlanId"));if(S.GetAttribute("activePlanHash")!=hash||!File.Exists(file)||CitaviPdfImport.Hash(file)!=S.GetAttribute("activeAttemptSha256"))throw new InvalidOperationException("Aktiver Plan oder Planbeleg abweichend.");return CitaviMacro.LoadXml(file);}
     void SaveAttempt(XmlDocument doc){string file=AttemptFile(S.GetAttribute("activePlanId"));CitaviMacro.AtomicSave(doc,file);S.SetAttribute("activeAttemptSha256",CitaviPdfImport.Hash(file));Save();}
+    internal void RequireUntried(string id){
+        if(new[]{"attempted","completed-sdk","failed-or-unknown"}.Contains(S.GetAttribute("activeOutcome")))throw new InvalidOperationException("Vorheriger Plan offen oder ungeklaert; kein neuer Apply.");
+        if(File.Exists(AttemptFile(id)))throw new InvalidOperationException("Plan wurde bereits versucht; keine Wiederholung.");
+    }
     public string StoreAttempt(XmlElement plan,XmlElement archive,string hash){
-        RequireMutation();if(new[]{"attempted","completed-sdk","failed-or-unknown"}.Contains(S.GetAttribute("activeOutcome")))throw new InvalidOperationException("Vorheriger Plan offen oder ungeklaert; kein neuer Apply.");string id=plan.GetAttribute("id"),file=AttemptFile(id);if(File.Exists(file))throw new InvalidOperationException("Plan wurde bereits versucht; keine Wiederholung.");
+        RequireMutation();string id=plan.GetAttribute("id"),file=AttemptFile(id);RequireUntried(id);
         var d=new XmlDocument{XmlResolver=null,PreserveWhitespace=true};d.LoadXml("<writeAttempt schema='1' state='attempted'/>");d.DocumentElement.SetAttribute("planSha256",hash);d.DocumentElement.SetAttribute("projectKey",key);d.DocumentElement.SetAttribute("projectPath",projectPath);d.DocumentElement.AppendChild(CitaviWritePlans.CopyElement(d,plan));d.DocumentElement.AppendChild(CitaviWritePlans.CopyElement(d,archive));
         using(var stream=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.Read)){using(var writer=XmlWriter.Create(stream,new XmlWriterSettings{Encoding=new UTF8Encoding(false,true),CloseOutput=false,NewLineHandling=NewLineHandling.Entitize}))d.Save(writer);stream.Flush(true);}
-        S.SetAttribute("activePlanId",id);S.SetAttribute("activePlanHash",hash);S.SetAttribute("activeAttemptSha256",CitaviPdfImport.Hash(file));S.SetAttribute("activeOutcome","attempted");S.SetAttribute("saveAttempted","false");Save();return file;
+        S.SetAttribute("activePlanId",id);S.SetAttribute("activePlanHash",hash);S.SetAttribute("activeAttemptSha256",CitaviPdfImport.Hash(file));S.SetAttribute("activeOutcome","attempted");S.SetAttribute("saveAttempted","false");S.RemoveAttribute("activePlanFromEarlierProcess");Save();return file;
     }
     const int MaxPreparedPlans=100;
     static void ValidatePreparedTuple(string sessionToken,string preparationRequestId,string planSha256){
@@ -3789,6 +4153,6 @@ public sealed class CloudWriteSafety {
         skipSummary=skips.Count==0?"":String.Join(",",skips.Select(kv=>kv.Key+"="+kv.Value));
         return removed;
     }
-    public void Close(){S.SetAttribute("cleanClose","true");Save();}
+    public void Close(){S.SetAttribute("cleanClose","true");Save();retired=true;}
     public void WriteStatus(XmlElement result){result.SetAttribute("permanentSaveBlocked",PermanentSaveBlocked?"true":"false");result.SetAttribute("comparisonRequired",ComparisonRequired?"true":"false");result.SetAttribute("safetyPlanId",PlanId);string activeId=S.GetAttribute("activePlanId")??"";if(!String.IsNullOrEmpty(activeId))result.SetAttribute("activePlanId",activeId);result.SetAttribute("safetyReason",S.GetAttribute("reason")??"");string lastReason=S.GetAttribute("lastReason")??"";if(!String.IsNullOrEmpty(lastReason))result.SetAttribute("lastSafetyReason",lastReason);result.SetAttribute("initialPlanBinding",InitialPlanBinding?"true":"false");bool anchorOk=HasValidArchiveAnchor(CitaviWritePlans.UtcNow(),S.GetAttribute("activeOutcome")=="completed-sdk");result.SetAttribute("archiveAnchorValid",anchorOk?"true":"false");if(anchorOk)result.SetAttribute("archiveAnchorCreatedUtc",S.GetAttribute("anchorArchiveCreatedUtc"));}
 }

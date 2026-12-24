@@ -638,17 +638,24 @@ public static class CitaviPeople {
             var current=Capture(p,plan,journalFields);
             if(!Same(current,after))throw new InvalidOperationException("ALTWERTKONFLIKT vor Personen-Undo.");
             Apply(p,command,result,plan,after,before,newJournal,guard,injectFailure,journalFields);
-        }catch{
+        }catch(Exception failure){
             if(sourceRecreationAttempted&&!String.IsNullOrEmpty(deletedSourceId)){
+                string remains="";
                 try{
                     var existing=p.Persons.FirstOrDefault(x=>x.Id.ToString()==deletedSourceId);
-                    if(existing!=null){guard();p.Persons.Remove(existing);}
-                }catch{}
+                    if(existing!=null){
+                        // Removing a person also removes its links. Only an unlinked one may go again.
+                        if(existing.Protected||existing.EntityLinks.Any()||p.References.Any(r=>Roles.Any(role=>Collection(r,role).Any(x=>x.Id==existing.Id)))||p.SeriesTitles.Any(s=>s.Editors.Any(x=>x.Id==existing.Id)))
+                            remains="Sie ist verknüpft oder geschützt.";
+                        else{guard();p.Persons.Remove(existing);}
+                    }
+                }catch(Exception cleanup){remains=cleanup.Message;}
+                if(remains!="")throw new InvalidOperationException(failure.Message+" Die wiederhergestellte Person "+deletedSourceId+" bleibt im Projekt. "+remains,failure);
             }
             throw;
         }
     }
-    public static void ValidateUndoPrecheck(Project p,XmlElement old,string projectPath,string undoRequestId,HashSet<string> ignoreTitleRefs=null,HashSet<string> laterSeriesRefs=null,HashSet<string> laterPersonRefs=null,HashSet<string> laterFullRefs=null,HashSet<string> laterPersonIds=null,HashSet<string> laterSeriesEditorIds=null){
+    public static void ValidateUndoPrecheck(Project p,XmlElement old,string projectPath,string undoRequestId,HashSet<string> ignoreTitleRefs=null,HashSet<string> laterSeriesRefs=null,HashSet<string> laterPersonRefs=null,HashSet<string> laterFullRefs=null,HashSet<string> laterPersonIds=null,HashSet<string> laterSeriesEditorIds=null,HashSet<string> laterTypeRefs=null,HashSet<string> laterTypeRoles=null){
         if(old==null||old.Name!="personJournal"||old.GetAttribute("state")!="applied"||old.GetAttribute("schema")!="1"||old.GetAttribute("projectKey")!=p.Key||old.GetAttribute("projectPath")!=projectPath||old.GetAttribute("requestId")!=undoRequestId||old.SelectNodes("personPlan").Count!=1)
             throw new InvalidOperationException("Personenjournal passt nicht zum Projekt oder ist nicht angewendet.");
         var plan=old["personPlan"];
@@ -681,6 +688,12 @@ public static class CitaviPeople {
                 var extraR=p.References.FirstOrDefault(x=>x.Id.ToString()==rid);
                 bool hasDirectRole=extraR!=null&&Roles.Any(role=>Collection(extraR,role).Any(x=>participantSet.Contains(x.Id.ToString())));
                 if(!hasDirectRole)continue;
+            }
+            // A later type change of the same plan gave this title its parent or moved its roles. That step checks both itself.
+            if(laterTypeRefs!=null&&laterTypeRefs.Contains(rid)){
+                var changed=p.References.First(x=>x.Id.ToString()==rid);
+                if(Roles.All(role=>(laterTypeRoles!=null&&laterTypeRoles.Contains(rid+"|"+role))||!Collection(changed,role).Any(x=>participantSet.Contains(x.Id.ToString())))&&
+                    (changed.SeriesTitle==null||!changed.SeriesTitle.Editors.Any(x=>participantSet.Contains(x.Id.ToString()))))continue;
             }
             throw new InvalidOperationException("ALTWERTKONFLIKT: Zusaetzlicher betroffener Titel "+rid+" seit Personenoperation.");
         }
@@ -716,7 +729,7 @@ public static class CitaviPeople {
                 if((liveR.Title??"")!=rNode.GetAttribute("title"))
                     throw new InvalidOperationException("ALTWERTKONFLIKT: Titeltext an Titel "+rid+" wurde seit Personenoperation veraendert.");
             }
-            if((liveR.ParentReference==null?"":liveR.ParentReference.Id.ToString())!=rNode.GetAttribute("parentId"))
+            if((laterTypeRefs==null||!laterTypeRefs.Contains(rid))&&(liveR.ParentReference==null?"":liveR.ParentReference.Id.ToString())!=rNode.GetAttribute("parentId"))
                 throw new InvalidOperationException("ALTWERTKONFLIKT: Elterntitel an Titel "+rid+" wurde seit Personenoperation veraendert.");
             if(laterSeriesRefs==null||!laterSeriesRefs.Contains(rid)){
                 if((liveR.SeriesTitle==null?"":liveR.SeriesTitle.Id.ToString())!=rNode.GetAttribute("seriesId"))
@@ -724,6 +737,7 @@ public static class CitaviPeople {
             }
             if(laterPersonRefs==null||!laterPersonRefs.Contains(rid)){
                 foreach(string role in Roles){
+                    if(laterTypeRoles!=null&&laterTypeRoles.Contains(rid+"|"+role))continue;
                     if(String.Join(",",Ids(Collection(liveR,role)))!=rNode.GetAttribute(role))
                         throw new InvalidOperationException("ALTWERTKONFLIKT: Personenrolle "+role+" an Titel "+rid+" wurde seit Personenoperation veraendert.");
                 }

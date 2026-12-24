@@ -10,19 +10,21 @@
 
 ## Optionaler Fenstermodus für das Add-on
 
-In 1.0.0 startet **Extras → Citavi Bridge verbinden…** wie bisher mit gesperrtem Hauptfenster. Wer beim Klick die Umschalttaste hält, kann im Bestätigungsdialog einmalig den Testmodus starten. Probiere das zuerst mit einem entbehrlichen Projekt aus. Beim Schreiben sind die Citavi-Fenster gesperrt. Bestehende Pläne nach manuellen Änderungen verwerfen und neu vorbereiten. Beim Schliessen der Verbindung endet die Auswahl. Das Makro bleibt modal.
+In 1.1.0 startet **Extras → Citavi Bridge verbinden…** wie bisher mit gesperrtem Hauptfenster. Wer beim Klick die Umschalttaste hält, kann im Bestätigungsdialog einmalig den Testmodus starten. Probiere das zuerst mit einem entbehrlichen Projekt aus. Beim Schreiben sind die Citavi-Fenster gesperrt. Bestehende Pläne nach manuellen Änderungen verwerfen und neu vorbereiten. Beim Schliessen der Verbindung endet die Auswahl. Das Makro bleibt modal.
 
 ## Lokales Projekt oder Cloud-Projekt?
 
-Wähle nach der Installation des Add-ons **Extras → Citavi Bridge verbinden…** und bei der ersten Einrichtung **Ja**. Die Projektauswahl gibt keine Schreibrechte.
+Wähle nach der Installation des Add-ons **Extras → Citavi Bridge verbinden…** und bei der ersten Einrichtung **Neues Projekt einrichten**. Eine vorhandene Verbindung startest du mit **Bestehende Verbindung öffnen**. Die Projektauswahl gibt keine Schreibrechte.
 
-Für lokale Projekte auf einem festen Laufwerk gibt es `LocalReadOnly` und `LocalWrites`. Cloud-Projekte verwenden `readonly`, `CloudTestWrites` oder `CloudOriginalWrites`. Für erste Versuche mit Änderungen stets eine separate Kopie verwenden. Das Entwicklungsprofil `LocalTest` bleibt vom MCP-Adapter ausgeschlossen.
+Für lokale Projekte auf einem festen Laufwerk gibt es `LocalReadOnly` und `LocalWrites`. Cloud-Projekte verwenden `readonly`, `CloudTestWrites` oder `CloudOriginalWrites`. `LocalWrites` ist **experimentell**: Der Praxistest mit einer echten `.ctv6` steht noch aus, deshalb nur eine Kopie verwenden. Auch in der Cloud für erste Versuche mit Änderungen ein separates Testprojekt verwenden. Das Entwicklungsprofil `LocalTest` bleibt vom MCP-Adapter ausgeschlossen.
 
 Lokale Schreibpläne binden Projektdatei, Namen und Projektschlüssel. Eine aktuelle Sicherung, die Freigabe im Fenster und die Prüfung des Ergebnisses sind erforderlich. Lokale Anhänge werden im Ordner **Citavi Attachments** geprüft. Netzlaufwerke und umgeleitete Projektpfade sind ausgeschlossen. Lokale Projekte ausserhalb synchronisierter Ordner halten. Die Brücke sperrt die von Windows über die OneDrive-Umgebungsvariablen gemeldeten Ordner. Andere synchronisierte Ordner, etwa von Dropbox, Google Drive oder iCloud Drive, erkennt sie nicht zuverlässig. Prüfe den Speicherort vor dem Verbinden selbst. Nur die Sitzung schliessen, wenn keine Änderung mehr auf eine Speicherung wartet.
 
 ## Zugriff in Citavi steuern
 
 **Schreibfreigabe** startet immer auf **Nein**. **Bis zum Speichern** gilt für einen geprüften Vorgang bis zum Speichern oder Neuabgleich. **Ganze Sitzung** erlaubt mehrere Vorgänge bis zum Schliessen. Bei einem Fehler kann die Brücke die Freigabe früher zurücksetzen und nennt den Grund. Bei **PDF-Inhalte** kannst du jederzeit zwischen Aufträgen **Freigeben** oder **Ausschalten** wählen. Die zusätzliche Offline-Freigabe bleibt freiwillig und endet nach spätestens 24 Stunden.
+
+Die Schreibfreigabe allein ändert nichts. **Vor jeder Änderung zeigt das Fenster den ganzen Plan** mit alten und neuen Werten. Erst dein Klick auf **Anwenden** führt ihn aus. Ohne Antwort innert zwei Minuten, mit **Abbrechen** oder mit **Esc** bleibt das Projekt unverändert, und die Schreibfreigabe steht wieder auf **Nein**. Bis zu zehn Importe können gemeinsam erscheinen und brauchen dann nur eine Antwort. Auch ein Neuabgleich mit Abweichungen und das Aufheben einer Speichersperre fragen vorher nach.
 
 ![Brückenfenster mit einem Beispielprojekt und ausgeschalteter PDF- und Schreibfreigabe](docs/brueckenfenster.png)
 
@@ -31,8 +33,8 @@ Das Fenster zeigt Projekt, Anzahl der Titel und Verbindungsmodus. Bei der MCP-Ve
 | Freigabe | Wirkung in dieser Sitzung |
 | --- | --- |
 | PDF-Inhalte freigeben | Erlaubt PDF-Suche, Extraktion, Markierungen, binären Anhangsexport und neue Sicherungen mit Anhängen. Auch in einer Leseverbindung erforderlich. |
-| Änderungen erlauben | Lässt in einer schreibfähigen Verbindung einen geprüften Auftrag zu. Die Sicherheitsbedingungen für Cloud-Schreibpläne bleiben bestehen. |
-| Schreibfreigabe beibehalten | Behält die Erlaubnis nach erfolgreichem Speichern bei. Bei Fehlern oder einer Sperre kann sie zurückgesetzt werden. |
+| Änderungen erlauben | Lässt in einer schreibfähigen Verbindung geprüfte Pläne zur Bestätigung zu. Die Sicherheitsbedingungen für Cloud-Schreibpläne bleiben bestehen. |
+| Schreibfreigabe beibehalten | Behält die Erlaubnis nach erfolgreichem Speichern bei. Jeder Plan wird trotzdem einzeln bestätigt. Bei Fehlern oder einer Sperre kann sie zurückgesetzt werden. |
 
 **Beide Freigaben beginnen ausgeschaltet.** Nur das Fenster kann sie setzen. Das Entfernen der PDF-Freigabe sperrt künftige Zugriffe. Metadaten, bereits erfasste Wissenselemente und zuvor erzeugte Kopien bleiben verfügbar. Die Brücke kontrolliert keinen direkten Dateisystemzugriff eines anderen Programms.
 
@@ -42,11 +44,11 @@ Beim Start können nach 48 Stunden entbehrliche XML-Exporte abgeschlossener Sitz
 
 Melde Probleme mit der Brücke direkt beim Projekt. Wähle [Einrichtung und KI-Verbindung](https://github.com/citavi-mcp/citavi-bridge-mcp/issues) oder [Add-on, Makro und Brückenfenster](https://github.com/citavi-mcp/citavi-file-bridge/issues). Ohne Zugriff auf GitHub kannst du dich an die Person wenden, die dir das Paket gegeben hat.
 
-Nenne die Versionen von Citavi und der Brücke, die Startvariante, den Modus und den Schritt, an dem der Fehler auftritt. Verwende erfundene Beispieldaten. Lass private Pfade, Projektdateien, Protokolle und Chatverläufe weg. Veröffentliche keine Details zu Sicherheitslücken in einem Issue.
+Nenne die Versionen von Citavi und der Brücke, die Startvariante, den Modus und den Schritt, an dem der Fehler auftritt. Verwende erfundene Beispieldaten. Lass private Pfade, Projektdateien, Protokolle und Chatverläufe weg. Veröffentliche keine Details zu Sicherheitslücken in einem Issue. Dafür gibt es einen [vertraulichen Meldeweg](https://github.com/citavi-mcp/citavi-file-bridge/blob/main/SECURITY.md).
 
 ## Für Entwicklerinnen und Entwickler
 
-Der Quellstand 1.0.0 verwendet das Planformat `10.1-rc15`. Die acht Quellmodule stehen in [src/core-version.json](src/core-version.json). Das [MCP-Repository](https://github.com/citavi-mcp/citavi-bridge-mcp) bindet die Brücke über Tag, Commit und SHA-256 ein. Es enthält Adapter, Installer, Paketgenerator und Installationsanleitungen.
+Der Quellstand 1.1.0 verwendet das Planformat `10.1-rc15`. Die acht Quellmodule stehen in [src/core-version.json](src/core-version.json). Das [MCP-Repository](https://github.com/citavi-mcp/citavi-bridge-mcp) bindet die Brücke über Tag, Commit und SHA-256 ein. Es enthält Adapter, Installer, Paketgenerator und Installationsanleitungen.
 
 Für die synthetischen Tests sind eine lokale Citavi-7-Installation und Windows PowerShell 5.1 erforderlich. Verwende einen kurzen, neuen temporären Testpfad.
 

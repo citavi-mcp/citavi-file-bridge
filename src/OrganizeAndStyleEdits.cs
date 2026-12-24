@@ -44,6 +44,9 @@ public static class CitaviOrganizeStyle {
             var child = n as XmlElement;
             if (child == null || !allowedChildren.Contains(child.Name))
                 throw new InvalidOperationException("Unbekanntes Kindelement oder Freitext in " + label + ".");
+            // The window shows one value for each name. A second one could be written without being shown.
+            if (el.HasAttribute(child.Name) || (child.Name != "segment" && el.SelectNodes(child.Name).Count > 1))
+                throw new InvalidOperationException("Angabe steht mehrfach in " + label + ": " + child.Name);
         }
     }
 
@@ -74,10 +77,11 @@ public static class CitaviOrganizeStyle {
         return parsed;
     }
 
-    static DateTime ParseStrictDueDate(string raw) {
+    internal static DateTime ParseStrictDueDate(string raw) {
+        // Other notations are ambiguous: 03.04.2026 would silently become the 4th of March.
         DateTime dt;
-        if (!DateTime.TryParse(raw, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out dt))
-            throw new InvalidOperationException("Ungueltiges dueDate-Format: " + raw);
+        if (!DateTime.TryParseExact(raw, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out dt))
+            throw new InvalidOperationException("Ungueltiges dueDate-Format, erwartet JJJJ-MM-TT: " + raw);
         return dt;
     }
 
@@ -558,7 +562,7 @@ public static class CitaviOrganizeStyle {
 
     static async System.Threading.Tasks.Task InvokeChangeStyleBoundedAsync(object settings, System.Reflection.MethodInfo changeMethod, object styleObj) {
         if (IsStyleChangePending && PendingStyleTask != null && !PendingStyleTask.IsCompleted)
-            throw new InvalidOperationException("Ein vorangegangener Zitationsstil-Wechsel laeuft noch im Hintergrund; keine weitere Stilaenderung erlaubt.");
+            throw new InvalidOperationException("Ein Wechsel des Zitationsstils laeuft noch. Starte Citavi neu, bevor du den Stil wieder aenderst.");
         using (var cts = new System.Threading.CancellationTokenSource(StyleChangeTimeout)) {
             System.Threading.Tasks.Task task;
             if (StyleChangeOverride != null) {
@@ -581,7 +585,7 @@ public static class CitaviOrganizeStyle {
                     IsStyleChangePending = true;
                     PendingStyleTask = task;
                     cts.Cancel();
-                    throw new TimeoutException("STYLE_CHANGE_TIMEOUT_PENDING: ChangeCitationStyleAsync Zeitlimit ueberschritten; Hintergrund-Task laeuft weiter, Schreibzugriffe gesperrt.");
+                    throw new TimeoutException("STYLE_CHANGE_TIMEOUT_PENDING: ChangeCitationStyleAsync Zeitlimit ueberschritten; Ergebnis unklar, Schreiben bis zum Neustart von Citavi gesperrt.");
                 }
                 await task;
             }

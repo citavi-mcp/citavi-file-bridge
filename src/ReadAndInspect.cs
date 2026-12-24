@@ -1178,8 +1178,27 @@ public static class CitaviReadAndInspect {
         try { return project.UnsavedChangesCount; } catch { return -1; }
     }
 
-    internal static volatile bool IsLookupPending;
-    internal static void ResetLookupPendingForTest() { IsLookupPending = false; }
+    // Kept per project: closing a project must not lock the next one.
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Project, object> PendingLookups = new System.Runtime.CompilerServices.ConditionalWeakTable<Project, object>();
+    internal static bool IsLookupPending(Project project) { object any; return project != null && PendingLookups.TryGetValue(project, out any); }
+    internal static TimeSpan LookupTimeout = TimeSpan.FromSeconds(30);
+
+    // An expired lookup may still be running. Writing stays locked until it has ended without changing the project.
+    static async System.Threading.Tasks.Task ReleaseAfterLookup(Project project, System.Threading.Tasks.Task late, Func<bool> changed, CloudWriteSafety safety) {
+        object connection = CitaviMacro.LookupConnection;
+        Func<bool> release = safety == null ? delegate { return true; } : safety.HoldForPendingLookup();
+        try { await late; } catch { }
+        bool released = false;
+        try {
+            if (changed()) {
+                if (safety != null) safety.LookupChangedProject();
+                return;
+            }
+        } catch { return; } // The project was closed meanwhile. Both locks stay as they are.
+        PendingLookups.Remove(project);
+        try { released = release(); } catch { } // The durable lock stays and asks for a comparison.
+        if (released) CitaviMacro.LookupEnded(connection);
+    }
 
     internal static Func<Project, string, string, System.Threading.CancellationToken, System.Threading.Tasks.Task<Reference>> LookupRunnerOverride = null;
 
@@ -1187,6 +1206,8 @@ public static class CitaviReadAndInspect {
         string identifier = (command.GetAttribute("identifier") ?? "").Trim();
         string idTypeName = (command.GetAttribute("identifierType") ?? "").Trim();
         if (String.IsNullOrEmpty(identifier)) throw new InvalidOperationException("identifier erforderlich.");
+        // Two overlapping lookups could not tell which of them still runs or who changed the project.
+        if (IsLookupPending(project)) throw new InvalidOperationException("Eine fruehere Identifikatorsuche ist noch nicht ohne Projektaenderung beendet. Bitte spaeter erneut versuchen oder das Projekt in Citavi neu oeffnen.");
         if (String.IsNullOrEmpty(idTypeName)) {
             if (identifier.StartsWith("10.", StringComparison.Ordinal) || identifier.IndexOf("doi.org/", StringComparison.OrdinalIgnoreCase) >= 0) idTypeName = "Doi";
             else if (identifier.StartsWith("PMID:", StringComparison.OrdinalIgnoreCase)) { idTypeName = "PubMedId"; identifier = identifier.Substring(5).Trim(); }
@@ -1201,14 +1222,24 @@ public static class CitaviReadAndInspect {
         var pubIdsBefore = new HashSet<Guid>(project.Publishers.Select(x => x.Id));
         var seriesIdsBefore = new HashSet<Guid>(project.SeriesTitles.Select(x => x.Id));
 
+        Func<bool> changed = delegate {
+            return project.IsDirty != dirtyBefore ||
+                SafeUnsavedChangesCount(project) != unsavedBefore ||
+                !refIdsBefore.SetEquals(project.References.Select(x => x.Id)) ||
+                !personIdsBefore.SetEquals(project.Persons.Select(x => x.Id)) ||
+                !perIdsBefore.SetEquals(project.Periodicals.Select(x => x.Id)) ||
+                !pubIdsBefore.SetEquals(project.Publishers.Select(x => x.Id)) ||
+                !seriesIdsBefore.SetEquals(project.SeriesTitles.Select(x => x.Id));
+        };
+
         Reference found = null;
-        bool timedOut = false;
+        System.Threading.Tasks.Task late = null;
         try {
-            using (var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(30))) {
+            using (var cts = new System.Threading.CancellationTokenSource(LookupTimeout)) {
                 if (LookupRunnerOverride != null) {
                     var t = LookupRunnerOverride(project, identifier, idTypeName, cts.Token);
-                    var done = await System.Threading.Tasks.Task.WhenAny(t, System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(30)));
-                    if (done != t) { timedOut = true; IsLookupPending = true; cts.Cancel(); throw new TimeoutException("lookup-identifier Zeitlimit ueberschritten (30s)."); }
+                    var done = await System.Threading.Tasks.Task.WhenAny(t, System.Threading.Tasks.Task.Delay(LookupTimeout));
+                    if (done != t) { late = t; PendingLookups.GetOrCreateValue(project); cts.Cancel(); throw new TimeoutException("lookup-identifier Zeitlimit ueberschritten (30s)."); }
                     found = await t;
                 } else {
                     var ridType = FindLoadedType("SwissAcademic.Citavi.DataExchange.ReferenceIdentifier");
@@ -1224,26 +1255,19 @@ public static class CitaviReadAndInspect {
                     var findMethod = supportType.GetMethod("FindReferenceAsync", new[] { typeof(Project), ridType, typeof(System.Threading.CancellationToken) });
                     if (findMethod == null) throw new InvalidOperationException("FindReferenceAsync-Signatur nicht gefunden.");
                     var task = (System.Threading.Tasks.Task)findMethod.Invoke(support, new object[] { project, rid, cts.Token });
-                    var done = await System.Threading.Tasks.Task.WhenAny(task, System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(30)));
-                    if (done != task) { timedOut = true; IsLookupPending = true; cts.Cancel(); throw new TimeoutException("lookup-identifier Zeitlimit ueberschritten (30s)."); }
+                    var done = await System.Threading.Tasks.Task.WhenAny(task, System.Threading.Tasks.Task.Delay(LookupTimeout));
+                    if (done != task) { late = task; PendingLookups.GetOrCreateValue(project); cts.Cancel(); throw new TimeoutException("lookup-identifier Zeitlimit ueberschritten (30s)."); }
                     await task;
                     found = GetProp(task, "Result") as Reference;
                 }
             }
         } finally {
             // P1-11: Always verify project non-mutation even on exception or timeout!
-            bool mutated = project.IsDirty != dirtyBefore ||
-                SafeUnsavedChangesCount(project) != unsavedBefore ||
-                !refIdsBefore.SetEquals(project.References.Select(x => x.Id)) ||
-                !personIdsBefore.SetEquals(project.Persons.Select(x => x.Id)) ||
-                !perIdsBefore.SetEquals(project.Periodicals.Select(x => x.Id)) ||
-                !pubIdsBefore.SetEquals(project.Publishers.Select(x => x.Id)) ||
-                !seriesIdsBefore.SetEquals(project.SeriesTitles.Select(x => x.Id));
-            if (mutated || timedOut) {
+            if (changed()) {
                 if (safety != null) safety.RelationOperationFailed();
-                if (mutated)
-                    throw new InvalidOperationException("LOOKUP_MUTATED_PROJECT: FindReferenceAsync hat unerwartet Projektzustand veraendert; Abbruch.");
+                throw new InvalidOperationException("LOOKUP_MUTATED_PROJECT: FindReferenceAsync hat unerwartet Projektzustand veraendert; Abbruch.");
             }
+            if (late != null) { var pending = ReleaseAfterLookup(project, late, changed, safety); }
         }
         result.SetAttribute("identifier", SafeAttr(identifier));
         result.SetAttribute("identifierType", SafeAttr(idTypeName));

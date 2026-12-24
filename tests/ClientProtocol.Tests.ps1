@@ -43,6 +43,10 @@ $job=Start-Job -ArgumentList $session -ScriptBlock {
     $response.DocumentElement.SetAttribute('ok','false')
     [void]$response.DocumentElement.AppendChild($response.CreateElement('error'));$response.result.error='Synthetic mutation failure'
    }
+   if($c.GetAttribute('field') -in @('test-declined','test-declined-late')){
+    $response.DocumentElement.SetAttribute('ok','false');$response.DocumentElement.SetAttribute('errorCode','user-declined')
+    $response.DocumentElement.SetAttribute('mutationAttempted',$(if($c.GetAttribute('field') -eq 'test-declined'){'false'}else{'true'}))
+   }
    if($c.GetAttribute('field') -eq 'test-invalid-response'){
     $response.LoadXml($response.OuterXml.Replace('<result','<unexpected').Replace('</result>','</unexpected>'))
    }
@@ -134,6 +138,11 @@ try{
  try{& $client -SessionToken $token -ProjectKey $key -Operation get-field -Id test -Field test-error}catch{$failure=$_}
  if(!$failure -or $failure.Exception.Message -notmatch 'Aenderungszustand separat pruefen' -or $failure.Exception.Message -match 'abgewiesen' -or !$failure.Exception.Data['requestId']){throw 'Fehlerantwort verschleiert moegliche Teilaenderung.'}
  'PASS failure preserves request identity and warns of partial mutation'
+ $declined=$null;try{& $client -SessionToken $token -ProjectKey $key -Operation get-field -Id test -Field test-declined}catch{$declined=$_}
+ if(!$declined -or $declined.Exception.Data['outcome'] -cne 'rejected-before-mutation' -or $declined.Exception.Message -notmatch 'nichts ge.ndert' -or !$declined.Exception.Data['requestId']){throw 'Ein Nein im Fenster muss als nicht ausgefuehrt gemeldet werden.'}
+ $late=$null;try{& $client -SessionToken $token -ProjectKey $key -Operation get-field -Id test -Field test-declined-late}catch{$late=$_}
+ if(!$late -or $late.Exception.Data['outcome'] -cne 'failed-or-unknown'){throw 'Ein Nein nach einer Aenderung darf nie als nicht ausgefuehrt gelten.'}
+ 'PASS client reports a no in the window as not executed'
  $rejected=$false
  try{& $client -SessionToken $token -ProjectKey $key -Operation get-field -Id test -Field test-invalid-response}catch{$rejected=$_.Exception.Message -match 'Antwortidentitaet'}
  if(!$rejected){throw 'Falsches Antwort-Wurzelelement akzeptiert.'}

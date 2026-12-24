@@ -2,7 +2,7 @@
 
 > **Inoffizielle Erweiterung** · Citavi Bridge ist ein unabhängiges Projekt ohne Partnerschaft, offizielle Unterstützung oder Empfehlung durch Lumivero, den Hersteller von Citavi.
 
-## Aktueller Stand 1.0.0
+## Aktueller Stand 1.1.0
 
 Öffne dein Projekt in Citavi 7.5 für Windows und wähle **Extras → Citavi Bridge verbinden…**. Prüfe Projektnamen, Modus und Lesetest im [Brückenfenster](README.md#zugriff-in-citavi-steuern). Bei einer neuen Verbindung sind PDF-Inhalte und Schreiben zunächst gesperrt.
 
@@ -174,7 +174,7 @@ python -B -m unittest discover -s .\tests -p 'test_*.py'
 python -B .\tools\pruefe_privatdaten.py --private-terms-file 'C:\CitaviPrivat\suchbegriffe.json'
 ```
 
-`-Parallel` verteilt die Offline-Suiten auf bis zu sechs Prozesse. Mit `-MaxWorkers 3` lässt sich die Auslastung begrenzen. `-Verbose` zeigt im Parallellauf die Dauer jeder Suite. Ohne `-Parallel` laufen die gleichen Prüfungen nacheinander.
+`-Parallel` verteilt die Offline-Suiten auf einen Prozess je logischem Prozessorkern, höchstens 16. Mit `-MaxWorkers 3` lässt sich die Auslastung begrenzen. `-Verbose` zeigt im Parallellauf die Dauer jeder Suite und jeder Gruppe von `C5PlanTests`. Ohne `-Parallel` laufen die gleichen Prüfungen nacheinander.
 
 Im Vergleichslauf bestanden alle 3.922 Prüfungen in 3:49 Minuten parallel und 17:09 Minuten seriell. [Laufzeitmessung und C5-Vergleich](docs/TESTERGEBNISSE.md#laufzeit-der-offline-prüfungen-am-30112026)
 

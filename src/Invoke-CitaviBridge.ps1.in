@@ -13,6 +13,8 @@ param(
     [ValidateRange(0,2147483647)][int]$Offset=0,
     [ValidateRange(1,200)][int]$Limit=50,
     [ValidateRange(1,120)][int]$TimeoutSeconds=20,
+    # Bedenkzeit im Brückenfenster. Sie kommt dazu, sobald die Brücke den Auftrag übernommen hat.
+    [ValidateRange(10,120)][int]$DecisionSeconds=120,
     [switch]$AllowLegacyNonPlanTestProtocol
 )
 $ErrorActionPreference='Stop'
@@ -247,6 +249,8 @@ try {
         @('id',$Id),@('field',$Field),@('undoRequestId',$UndoRequestId),@('offset',[string]$Offset),@('limit',[string]$Limit))){
         $c.SetAttribute([string]$pair[0],[string]$pair[1])
     }
+    $asks=$Operation -in $directBlockedOps -or $Operation -in @('apply-write-plan','rebaseline-write-state')
+    if($asks){$c.SetAttribute('decisionSeconds',[string]$DecisionSeconds)}
     foreach($optPair in @(@('locationId',$LocationId),@('kind',$Kind),@('query',$Query),@('typeName',$TypeName),@('identifier',$Identifier),@('identifierType',$IdentifierType),@('startPage',$StartPage),@('endPage',$EndPage),@('triggerCache',$TriggerCache),@('allowLinked',$AllowLinked))){if(![string]::IsNullOrEmpty([string]$optPair[1])){$c.SetAttribute([string]$optPair[0],[string]$optPair[1])}}
     $planning=$Operation -ceq 'prepare-write-plan'
     if($Operation -eq 'apply-batch' -or ($planning -and $TargetOperation -ceq 'apply-batch')) {
@@ -453,7 +457,7 @@ try {
             # An old response belongs to an earlier attempt; wait for this attempt's
             # explicit duplicate receipt instead of reporting the old success.
         }
-        if($watch.Elapsed.TotalSeconds -gt $TimeoutSeconds){
+        if($watch.Elapsed.TotalSeconds -gt $TimeoutSeconds+$(if($asks -and (Test-Path -LiteralPath (Join-Path $session ($requestId+'.claimed.xml')))){$DecisionSeconds}else{0})){
             $cancelled=$false
             try{[IO.File]::Move($requestPath,$requestPath+'.cancelled');$cancelled=$true}catch{}
             throw "Zeitlimit. Nicht wiederholen: Auftrag=$requestId; Sitzung=$SessionToken; vor Uebernahme abgebrochen=$cancelled. Antwort, Journal und echte Felder pruefen."
@@ -463,6 +467,11 @@ try {
     $r=$reply.DocumentElement
     if($r.get_Name() -cne 'result' -or $r.requestId -cne $requestId -or $r.session -cne $SessionToken -or $r.projectKey -cne $ProjectKey -or !(ProjectPathMatches ([string]$r.projectPath))){throw 'Antwortidentitaet ungueltig; Ergebnis separat pruefen.'}
     if($r.ok -cne 'true'){
+        if($r.GetAttribute('errorCode') -ceq 'user-declined' -and $r.GetAttribute('mutationAttempted') -ceq 'false'){
+            $failure=[InvalidOperationException]::new("Im Brückenfenster nicht bestätigt. Es wurde nichts geändert. Nicht von selbst wiederholen. Auftrag=$requestId")
+            $failure.Data['requestId']=$requestId;$failure.Data['session']=$SessionToken;$failure.Data['responsePath']=$responsePath;$failure.Data['outcome']='rejected-before-mutation'
+            throw $failure
+        }
         # An error may follow a partial mutation or a failed compensation. Never call it a rejection.
         $journalCandidates=@('.journal.xml','.import.xml','.categories.xml','.persons.xml','.relations.xml','.knowledge.xml','.organize.xml' | ForEach-Object {Join-Path $session ($requestId+$_)})
         $journals=@($journalCandidates | Where-Object {Test-Path -LiteralPath $_})

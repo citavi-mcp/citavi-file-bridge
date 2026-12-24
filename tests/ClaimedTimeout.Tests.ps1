@@ -60,10 +60,10 @@ try{
   Start-Sleep -Milliseconds 30
  }
  $failure=$null;$watch=[Diagnostics.Stopwatch]::StartNew()
- try{$null=& $config.Client -SessionToken $token -ProjectKey $key -Operation import-record -RecordFile $record -TimeoutSeconds 1 -AllowLegacyNonPlanTestProtocol}catch{$failure=$_}
+ try{$null=& $config.Client -SessionToken $token -ProjectKey $key -Operation import-record -RecordFile $record -TimeoutSeconds 1 -DecisionSeconds 10 -AllowLegacyNonPlanTestProtocol}catch{$failure=$_}
  $watch.Stop()
  Check ($null -ne $failure -and $failure.Exception.Message -match 'Zeitlimit' -and $failure.Exception.Message -match 'Nicht wiederholen' -and $failure.Exception.Message -match 'vor Uebernahme abgebrochen=False') 'claimed client timeout reports unknown execution and explicitly forbids retry'
- Check ((Test-Path -LiteralPath $receipt) -and $watch.Elapsed.TotalSeconds -ge 1) 'client deadline elapsed and durable claim evidence exists'
+ Check ((Test-Path -LiteralPath $receipt) -and $watch.Elapsed.TotalSeconds -ge 11) 'client deadline including the thinking time elapsed and durable claim evidence exists'
  $claim=ConvertFrom-Json ([IO.File]::ReadAllText($receipt))
  Check ($claim.requestId -cmatch '^[a-f0-9]{32}$' -and $claim.attemptId -cmatch '^[a-f0-9]{32}$') 'claim receipt retains valid request and attempt identities'
  $claimed=Join-Path $session ($claim.requestId+'.claimed.xml');$response=Join-Path $session ($claim.requestId+'.response.xml');$journal=Join-Path $session ($claim.requestId+'.import.xml')

@@ -14,8 +14,9 @@ if(!$exePath){
  $options.GenerateInMemory=$false;$options.GenerateExecutable=$true;$options.MainClass=$Main
  $options.OutputAssembly=Join-Path $OutputDirectory ($Main+'.exe')
  foreach($ref in $refs){[void]$options.ReferencedAssemblies.Add($ref)}
- $sources=[string[]]@([IO.Path]::GetFullPath($Macro),[IO.Path]::GetFullPath((Join-Path $PSScriptRoot ('..\tests\'+$Main+'.cs'))),[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\tests\TestSdkIsolation.cs')))
+ [string[]]$sources=@([IO.Path]::GetFullPath($Macro),[IO.Path]::GetFullPath((Join-Path $PSScriptRoot ('..\tests\'+$Main+'.cs'))),[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\tests\TestSdkIsolation.cs')))
  $fixtureSource=[IO.File]::ReadAllText($sources[1])
+ if($fixtureSource -match '\bPlanViewCheck\.'){$sources+=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\tests\PlanViewCheck.cs'))}
  if($fixtureSource -match 'new\s+(?:SwissAcademic\.Citavi\.)?Project\s*\(' -or $fixtureSource -match 'CitaviEngine\.CreateVolatileEngine\s*\('){throw 'SDK project fixtures must use TestSdkIsolation.CreateProject before entity creation.'}
  $result=$provider.CompileAssemblyFromFile($options,$sources)
  if($result.Errors.HasErrors){$result.Errors|ForEach-Object {$_.ToString()};exit 1}

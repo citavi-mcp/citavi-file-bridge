@@ -10,6 +10,14 @@ if(Test-Path -LiteralPath $TestDirectory){throw 'Neues Testverzeichnis erforderl
 # reviewed Git objects in a disposable OFFLINE fixture. No Citavi execution.
 $developmentCore=Join-Path $repo 'src\CitaviBridge.cs.in'
 if((Get-FileHash -LiteralPath $developmentCore).Hash.ToLowerInvariant() -cne '6c396aa23b07c2517d0013598d6b6544cbba32c1f8ecff680065105b4b0c79b8'){
+ $probe=Join-Path $TestDirectory 'new'
+ $null=& (Join-Path $repo 'scripts\Initialize-CloudBridge.ps1') -CloudProjectId ('a'+('b'*39)) -ProjectName 'CitaviBridgeTest-Matrix' -RuntimeDirectory $probe -EnableCloudTestWrites -ConfirmCloudTestProject
+ $rejected=$false;try{& (Join-Path $repo 'scripts\Initialize-G4Session.ps1') -RuntimeDirectory $probe -ConfirmSyntheticSession|Out-Null}catch{if($_.Exception.Message -notlike '*9.4-Kern*'){throw};$rejected=$true}
+ if(!$rejected){throw 'Frozen G4 builder accepted unreviewed C5 core.'};'PASS C5 frozen G4 builder rejects development core'
+ # The published repository starts later and does not contain the reviewed 9.4 commit. Say so instead of claiming a result.
+ $psi=New-Object Diagnostics.ProcessStartInfo;$psi.FileName='git';$psi.Arguments='-C "'+$repo+'" cat-file -e 0d2d716cab9b7f80ab33791cf4ca7fd884828b3c';$psi.UseShellExecute=$false;$psi.CreateNoWindow=$true;$psi.RedirectStandardError=$true
+ $process=[Diagnostics.Process]::Start($psi);try{$process.WaitForExit();$historical=$process.ExitCode -eq 0}finally{$process.Dispose()}
+ if(!$historical){'SKIP G4 builder checks: reviewed 9.4 commit is not part of this repository';return}
  $frozen=Join-Path $TestDirectory 'f';[void][IO.Directory]::CreateDirectory($frozen)
  foreach($dir in @('src','scripts','tests')){[void][IO.Directory]::CreateDirectory((Join-Path $frozen $dir));Get-ChildItem -LiteralPath (Join-Path $repo $dir) -File|ForEach-Object {Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $frozen ($dir+'\'+$_.Name))}}
  foreach($name in @('src/CitaviBridge.cs.in','src/CloudAttachmentUpload.cs','src/Invoke-CitaviBridge.ps1.in','src/Restore-CitaviBridge.ps1.in','scripts/Initialize-Bridge.ps1','scripts/Initialize-CloudBridge.ps1')){
@@ -17,10 +25,6 @@ if((Get-FileHash -LiteralPath $developmentCore).Hash.ToLowerInvariant() -cne '6c
   $process=[Diagnostics.Process]::Start($psi);$destination=Join-Path $frozen $name
   try{$stream=[IO.File]::Create($destination);try{$process.StandardOutput.BaseStream.CopyTo($stream)}finally{$stream.Dispose()};$process.WaitForExit();if($process.ExitCode -ne 0){throw 'Frozen Git objects unavailable; no legacy result claimed.'}}finally{$process.Dispose()}
  }
- $probe=Join-Path $TestDirectory 'new'
- $null=& (Join-Path $repo 'scripts\Initialize-CloudBridge.ps1') -CloudProjectId ('a'+('b'*39)) -ProjectName 'CitaviBridgeTest-Matrix' -RuntimeDirectory $probe -EnableCloudTestWrites -ConfirmCloudTestProject
- $rejected=$false;try{& (Join-Path $repo 'scripts\Initialize-G4Session.ps1') -RuntimeDirectory $probe -ConfirmSyntheticSession|Out-Null}catch{if($_.Exception.Message -notlike '*9.4-Kern*'){throw};$rejected=$true}
- if(!$rejected){throw 'Frozen G4 builder accepted unreviewed C5 core.'};'PASS C5 frozen G4 builder rejects development core'
  $repo=$frozen
 }
 

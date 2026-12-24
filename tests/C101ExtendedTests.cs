@@ -122,7 +122,7 @@ class C101ExtendedTests {
                     "Title", "Subtitle", "Year", "Date", "Edition", "Volume", "Number", "PlaceOfPublication", "PageCount", "PageRange",
                     "OnlineAddress", "DOI", "ISBN", "Notes", "Abstract", "ShortTitle", "CitationKey",
                     "SpecificField1", "SpecificField2", "SpecificField3", "SpecificField4", "SpecificField5", "SpecificField6", "SpecificField7",
-                    "CustomField1", "CustomField2", "CustomField3", "CustomField4", "CustomField5", "CustomField6", "CustomField7", "CustomField8", "CustomField9",
+                    "CustomField1", "CustomField2", "CustomField3", "CustomField4", "CustomField5", "CustomField6", "CustomField7", "CustomField8", "CustomField9", "TableOfContents", "Evaluation",
                     "TitleSupplement", "ParallelTitle", "TranslatedTitle", "UniformTitle", "OriginalPublication", "Language", "AccessDate", "Additions", "PubMedID", "ArXivID"
                 };
                 if (minimalOnly) {
@@ -132,7 +132,9 @@ class C101ExtendedTests {
                     execP("CREATE TABLE Reference (ID BLOB PRIMARY KEY, ReferenceType TEXT, " + String.Join(", ", refCols.Select(c => c + " TEXT").ToArray()) + ");", null);
                     execP("CREATE TABLE Location (ID BLOB PRIMARY KEY, ReferenceID BLOB, Address TEXT);", null);
                     execP("CREATE TABLE ReferenceReference (ParentReferenceID BLOB, ChildReferenceID BLOB);", null);
-                    execP("CREATE TABLE Person (ID BLOB PRIMARY KEY, LastName TEXT, FirstName TEXT);", null);
+                    execP("CREATE TABLE Person (ID BLOB PRIMARY KEY, LastName TEXT, FirstName TEXT, MiddleName TEXT, Prefix TEXT, Suffix TEXT, Title TEXT, Abbreviation TEXT, LastNameForSorting TEXT, Notes TEXT, Sex INT);",null);
+                    foreach(string role in new[]{"ReferenceAuthor","ReferenceEditor","ReferenceCollaborator","ReferenceOrganization","ReferenceOthersInvolved","ReferenceTranslator"})
+                     execP("CREATE TABLE "+role+" (ReferenceID BLOB, PersonID BLOB, [Index] INT);",null);
                     execP("CREATE TABLE Periodical (ID BLOB PRIMARY KEY, Name TEXT);", null);
                     execP("CREATE TABLE Category (ID BLOB PRIMARY KEY, Name TEXT);", null);
                     execP("CREATE TABLE CategoryCategory (ParentCategoryID BLOB, SubcategoryID BLOB, [Index] INT);", null);
@@ -253,7 +255,12 @@ class C101ExtendedTests {
                                 execP("INSERT INTO KnowledgeItemCategory (KnowledgeItemID, CategoryID, KnowledgeItemIndex) VALUES (@l, @r, @i);", new object[] { "@l", lg.ToByteArray(), "@r", rg.ToByteArray(), "@i", idx });
                             }
                         }
-                        foreach (XmlElement pe in snapshot.SelectNodes("Persons/Person")) execP("INSERT INTO Person (ID, LastName, FirstName) VALUES (@id, @ln, @fn);", new object[] { "@id", Guid.Parse(pe.GetAttribute("id")).ToByteArray(), "@ln", SnapScalar(pe, "LastName"), "@fn", SnapScalar(pe, "FirstName") });
+                        foreach (XmlElement pe in snapshot.SelectNodes("Persons/Person")) execP("INSERT INTO Person (ID, LastName, FirstName, MiddleName, Prefix, Suffix, Title, Abbreviation, LastNameForSorting, Notes, Sex) VALUES (@id, @ln, @fn, @mn, @pr, @su, @ti, @ab, @so, @no, @se);", new object[] { "@id", Guid.Parse(pe.GetAttribute("id")).ToByteArray(), "@ln", SnapScalar(pe, "LastName"), "@fn",SnapScalar(pe,"FirstName"),"@mn",SnapScalar(pe,"MiddleName"),"@pr",SnapScalar(pe,"Prefix"),"@su",SnapScalar(pe, "Suffix"), "@ti", SnapScalar(pe, "Title"), "@ab", SnapScalar(pe, "Abbreviation"), "@so", SnapScalar(pe, "LastNameForSorting"), "@no", SnapScalar(pe, "Notes"), "@se", Int32.Parse("0" + SnapScalar(pe, "Sex"))});
+                        foreach(string role in new[]{"ReferenceAuthor","ReferenceEditor","ReferenceCollaborator","ReferenceOrganization","ReferenceOthersInvolved","ReferenceTranslator"})
+                         foreach(XmlElement on in snapshot.SelectNodes((role=="ReferenceOthersInvolved"?role:role+"s")+"/OnetoN")){
+                          var ids=on.InnerText.Split(';');
+                          for(int i=1;i<ids.Length;i++)execP("INSERT INTO "+role+" (ReferenceID, PersonID, [Index]) VALUES (@r, @p, @i);",new object[]{"@r",Guid.Parse(ids[0]).ToByteArray(),"@p",Guid.Parse(ids[i]).ToByteArray(),"@i",i-1});
+                         }
                         foreach (XmlElement pe in snapshot.SelectNodes("Periodicals/Periodical")) execP("INSERT INTO Periodical (ID, Name) VALUES (@id, @n);", new object[] { "@id", Guid.Parse(pe.GetAttribute("id")).ToByteArray(), "@n", SnapScalar(pe, "Name") });
                         foreach (XmlElement ce in snapshot.SelectNodes("Categories/Category")) execP("INSERT INTO Category (ID, Name) VALUES (@id, @n);", new object[] { "@id", Guid.Parse(ce.GetAttribute("id")).ToByteArray(), "@n", SnapScalar(ce, "Name") });
                         foreach (XmlElement ge in snapshot.SelectNodes("Groups/Group")) execP("INSERT INTO [Group] (ID, Name) VALUES (@id, @n);", new object[] { "@id", Guid.Parse(ge.GetAttribute("id")).ToByteArray(), "@n", SnapScalar(ge, "Name") });
@@ -872,6 +879,11 @@ class C101ExtendedTests {
             CitaviKnowledgePdf.AddPdfHighlights(p, c2, NewResult(), true, Path.Combine(root, reqHl2 + ".knowledge.xml"), delegate { });
         }, "add-pdf-highlight rejects duplicate highlight without allowMultiple=true");
 
+        // N22: a start page behind the end is refused instead of returning the last page.
+        Check(CitaviKnowledgePdf.FirstPage(1, 3) == 1 && CitaviKnowledgePdf.FirstPage(3, 3) == 3, "N22 existing start page kept");
+        foreach (var pages in new[] { new[] { 4, 3 }, new[] { 900, 3 }, new[] { 1, 0 } })
+            Reject(delegate { CitaviKnowledgePdf.FirstPage(pages[0], pages[1]); }, "N22 start page " + pages[0] + " of " + pages[1] + " refused");
+
         // Test PDFNet extraction & search (if PDFNet native runtime initializes cleanly in test domain)
         try {
             var extCmd = MakeCmd("pdf-extract-text");
@@ -892,6 +904,8 @@ class C101ExtendedTests {
             var srchRes = NewResult();
             CitaviKnowledgePdf.PdfSearchText(p, srchCmd, srchRes);
             Check(srchRes.GetAttribute("matchCount") == "1" && !String.IsNullOrEmpty(srchRes["match"].GetAttribute("quads")), "pdf-search-text finds text and returns PDFTron quads");
+            extCmd.SetAttribute("startPage", "2"); extCmd.SetAttribute("endPage", "2");
+            Reject(delegate { CitaviKnowledgePdf.PdfExtractText(p, extCmd, NewResult()); }, "N22 pdf-extract-text refuses page 2 of 1");
         } catch (Exception ex) {
             string msg = ex.GetBaseException().Message ?? "";
             if (msg.IndexOf("PDFNet", StringComparison.OrdinalIgnoreCase) >= 0 || msg.IndexOf("Initialize", StringComparison.OrdinalIgnoreCase) >= 0) {
@@ -1188,39 +1202,39 @@ class C101ExtendedTests {
         // === Area 6: Plan-level dry-run rejection at Prepare time ===
         Reject(delegate {
             var bad = Doc("<proposal operation='create-knowledge-item'><item kind='quotation' referenceId='00000000-0000-0000-0000-000000000000'><text>x</text></item></proposal>").DocumentElement;
-            CitaviWritePlans.Prepare(p, bad, projectPath, sessionRoot, token, baseSnap, null, prepSafety);
+            PlanViewCheck.Prepare(p, bad, projectPath, sessionRoot, token, baseSnap, null, prepSafety);
         }, "Area 6 Prepare rejects create-knowledge-item with non-existent referenceId");
 
         Reject(delegate {
             var bad = Doc("<proposal operation='create-knowledge-item'><item kind='thought' unknownAttr='1'><coreStatement>x</coreStatement></item></proposal>").DocumentElement;
-            CitaviWritePlans.Prepare(p, bad, projectPath, sessionRoot, token, baseSnap, null, prepSafety);
+            PlanViewCheck.Prepare(p, bad, projectPath, sessionRoot, token, baseSnap, null, prepSafety);
         }, "Area 6 Prepare rejects create-knowledge-item with unknown XML attribute");
 
         Reject(delegate {
             var bad = Doc("<proposal operation='add-pdf-highlight'><highlight knowledgeItemId='" + r1.Quotations[0].Id + "' locationId='" + r1.Locations[0].Id + "' quads='1:NaN,10,20,30'/></proposal>").DocumentElement;
-            CitaviWritePlans.Prepare(p, bad, projectPath, sessionRoot, token, baseSnap, null, prepSafety);
+            PlanViewCheck.Prepare(p, bad, projectPath, sessionRoot, token, baseSnap, null, prepSafety);
         }, "Area 6 Prepare rejects add-pdf-highlight with NaN quad");
 
         Reject(delegate {
             var bad = Doc("<proposal operation='add-task'><task name='BadEnum' importance='999'/></proposal>").DocumentElement;
-            CitaviWritePlans.Prepare(p, bad, projectPath, sessionRoot, token, baseSnap, null, prepSafety);
+            PlanViewCheck.Prepare(p, bad, projectPath, sessionRoot, token, baseSnap, null, prepSafety);
         }, "Area 6 Prepare rejects add-task with numeric enum '999'");
 
         Reject(delegate {
             var bad = Doc("<proposal operation='reorder-organizer'><reorderOrganizer categoryId='" + c1.Id + "' expectedOrder='' targetOrder=''/></proposal>").DocumentElement;
-            CitaviWritePlans.Prepare(p, bad, projectPath, sessionRoot, token, baseSnap, null, prepSafety);
+            PlanViewCheck.Prepare(p, bad, projectPath, sessionRoot, token, baseSnap, null, prepSafety);
         }, "Area 6 Prepare rejects reorder-organizer without expectedAutoSort");
 
         Reject(delegate {
             var ids51 = String.Join(",", Enumerable.Range(0, 51).Select(x => Guid.NewGuid().ToString()).ToArray());
             var bad = Doc("<proposal operation='assign-keywords'><assignment referenceId='" + r1.Id + "' expectedIds='' targetIds='" + ids51 + "'/></proposal>").DocumentElement;
-            CitaviWritePlans.Prepare(p, bad, projectPath, sessionRoot, token, baseSnap, null, prepSafety);
+            PlanViewCheck.Prepare(p, bad, projectPath, sessionRoot, token, baseSnap, null, prepSafety);
         }, "Area 6 Prepare rejects assign-keywords exceeding 50 targetIds cap");
 
         Reject(delegate {
             var ids51 = String.Join(",", Enumerable.Range(0, 51).Select(x => Guid.NewGuid().ToString()).ToArray());
             var bad = Doc("<proposal operation='reorder-categories'><reorderCategories parentCategoryId='' expectedOrder='" + ids51 + "' targetOrder='" + ids51 + "'/></proposal>").DocumentElement;
-            CitaviWritePlans.Prepare(p, bad, projectPath, sessionRoot, token, baseSnap, null, prepSafety);
+            PlanViewCheck.Prepare(p, bad, projectPath, sessionRoot, token, baseSnap, null, prepSafety);
         }, "Area 6 Prepare rejects reorder-categories exceeding MaxCategoryActions cap (50)");
 
         // === Helper to run FULL E2E Plan->Apply->VerifyCheckpointDiff->BeginSave->FinishSave AND test negative tampered snapshots ===
@@ -1229,7 +1243,7 @@ class C101ExtendedTests {
         Func<XmlElement, Func<XmlElement, Task<XmlElement>>, Action<XmlDocument, XmlElement, XmlElement, XmlElement>, Tuple<XmlDocument, XmlElement, string>> runE2E =
             delegate(XmlElement proposal, Func<XmlElement, Task<XmlElement>> runner, Action<XmlDocument, XmlElement, XmlElement, XmlElement> negativeDiffChecks) {
                 var beforeDoc = snapFn();
-                var plan = CitaviWritePlans.Prepare(p, proposal, projectPath, sessionRoot, token, beforeDoc, null, safety);
+                var plan = PlanViewCheck.Prepare(p, proposal, projectPath, sessionRoot, token, beforeDoc, null, safety);
                 Check(plan.DocumentElement.GetAttribute("version") == "10.1-rc15", "Prepare emits version=10.1-rc15 for " + proposal.GetAttribute("operation"));
                 string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
                 string opArchPath = Path.Combine(root, "wp-e2e-" + (++e2eSeq) + ".ctv6archive");
@@ -1310,7 +1324,7 @@ class C101ExtendedTests {
             File.WriteAllText(ukiJournalPath, origUkiXml.Replace("Plan-Kommentar V2", "TAMPERED-AFTER-TEXT"), new UTF8Encoding(false));
             var badUndoProp = Doc("<proposal operation='undo-knowledge' undoRequestId='" + ukiReqId + "' originalSession='" + token + "'/>").DocumentElement;
             Reject(delegate {
-                CitaviWritePlans.Prepare(p, badUndoProp, projectPath, sessionRoot, token, snapFn(), null, safety);
+                PlanViewCheck.Prepare(p, badUndoProp, projectPath, sessionRoot, token, snapFn(), null, safety);
             }, "Area 5 / P1-6 Prepare rejects undo-knowledge with tampered .knowledge.xml journal");
         } finally {
             File.WriteAllText(ukiJournalPath, origUkiXml, new UTF8Encoding(false));
@@ -1331,8 +1345,19 @@ class C101ExtendedTests {
         // Area 5: Prepare rejects undo-of-undo for undo-knowledge!
         Reject(delegate {
             var uou = Doc("<proposal operation='undo-knowledge' undoRequestId='" + undoKiOut.Item3 + "' originalSession='" + token + "'/>").DocumentElement;
-            CitaviWritePlans.Prepare(p, uou, projectPath, sessionRoot, token, snapFn(), null, safety);
+            PlanViewCheck.Prepare(p, uou, projectPath, sessionRoot, token, snapFn(), null, safety);
         }, "Area 5 / P1-6 Prepare rejects undo-of-undo for undo-knowledge");
+
+        // R12: a CRLF sent as character references survives plan, apply, checkpoint and save on both sides of the update.
+        foreach (var pair in new[] { new[] { "Plan-Kommentar", "Erster Absatz&#xD;&#xA;Zweiter Absatz" }, new[] { "Erster Absatz&#xD;&#xA;Zweiter Absatz", "Plan-Kommentar" } }) {
+            var crlfProp = Doc("<proposal operation='update-knowledge-item'><update id='" + planCreatedKiId + "'><expectedText>" + pair[0] + "</expectedText><text>" + pair[1] + "</text></update></proposal>").DocumentElement;
+            runE2E(crlfProp, delegate(XmlElement child) {
+                var cr = NewResult();
+                CitaviKnowledgePdf.UpdateKnowledgeItems(p, child, cr, true, Path.Combine(sessionDir, child.GetAttribute("requestId") + ".knowledge.xml"), delegate { });
+                return Task.FromResult(cr);
+            }, null);
+            Check(CitaviReadAndInspect.FindKnowledgeItem(p, planCreatedKiId).Text == pair[1].Replace("&#xD;&#xA;", "\r\n"), "R12 update-knowledge-item keeps CRLF exactly (" + pair[1].Length + ")");
+        }
 
         // 4. E2E add-pdf-highlight + negative diffs: (a) removed Location, (e) deleted existing EntityLink
         var fileLoc = r1.Locations.First(l => CitaviReadAndInspect.ClassifyStorage(CitaviReadAndInspect.GetStr(l.Address, "LinkedResourceType")) != "url");
@@ -1379,7 +1404,7 @@ class C101ExtendedTests {
         var roProp = Doc("<proposal operation='reorder-organizer'><reorderOrganizer categoryId='" + c1.Id + "' expectedAutoSort='false' targetAutoSort='false' expectedOrder='" + String.Join(",", curOrg) + "' targetOrder='" + String.Join(",", revOrg) + "'/></proposal>").DocumentElement;
         {
             var staleSnapRo = snapFn();
-            var staleRoPlan = CitaviWritePlans.Prepare(p, roProp, projectPath, sessionRoot, token, staleSnapRo, null, safety);
+            var staleRoPlan = PlanViewCheck.Prepare(p, roProp, projectPath, sessionRoot, token, staleSnapRo, null, safety);
             string staleRoHash = CitaviWritePlans.Hash(staleRoPlan.DocumentElement);
             int staleRoNc = 0;
             RejectWith(delegate {
@@ -1474,12 +1499,12 @@ class C101ExtendedTests {
             File.WriteAllText(akJournalPath, origAkXml.Replace(r2.Id.ToString(), r1.Id.ToString()), new UTF8Encoding(false));
             var badOrgUndo = Doc("<proposal operation='undo-organize' undoRequestId='" + akReqId + "' originalSession='" + token + "'/>").DocumentElement;
             Reject(delegate {
-                CitaviWritePlans.Prepare(p, badOrgUndo, projectPath, sessionRoot, token, snapFn(), null, safety);
+                PlanViewCheck.Prepare(p, badOrgUndo, projectPath, sessionRoot, token, snapFn(), null, safety);
             }, "Area 5 / P1-6 Prepare rejects undo-organize with tampered referenceId in .organize.xml");
 
             File.WriteAllText(akJournalPath, origAkXml.Replace("afterIds=\"" + k1.Id + "\"", "afterIds=\"\""), new UTF8Encoding(false));
             Reject(delegate {
-                CitaviWritePlans.Prepare(p, badOrgUndo, projectPath, sessionRoot, token, snapFn(), null, safety);
+                PlanViewCheck.Prepare(p, badOrgUndo, projectPath, sessionRoot, token, snapFn(), null, safety);
             }, "Area 5 / P1-6 Prepare rejects undo-organize with tampered afterIds in .organize.xml");
         } finally {
             File.WriteAllText(akJournalPath, origAkXml, new UTF8Encoding(false));
@@ -1500,7 +1525,7 @@ class C101ExtendedTests {
         });
         Reject(delegate {
             var uou = Doc("<proposal operation='undo-organize' undoRequestId='" + undoOrgOut.Item3 + "' originalSession='" + token + "'/>").DocumentElement;
-            CitaviWritePlans.Prepare(p, uou, projectPath, sessionRoot, token, snapFn(), null, safety);
+            PlanViewCheck.Prepare(p, uou, projectPath, sessionRoot, token, snapFn(), null, safety);
         }, "Area 5 / P1-6 Prepare rejects undo-of-undo for undo-organize");
 
         // 11. E2E add-reference-link + negative diff (e) deleted unrelated EntityLink
@@ -1615,7 +1640,7 @@ class C101ExtendedTests {
         {
             var safety = new CloudWriteSafety(Path.Combine(root, "rc3-p01-safety"), p.Key, projectPath, "fixture:p01");
             var prop = Doc("<proposal operation='apply-batch'><change id='" + r1.Id + "' field='Subtitle'><value>P01-ShouldNotMutate</value></change></proposal>").DocumentElement;
-            var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, snapFn(), null, safety);
+            var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, snapFn(), null, safety);
             string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
 
             // (a) Old 64-byte SQLite header stub MUST be rejected BEFORE mutation!
@@ -1693,8 +1718,17 @@ class C101ExtendedTests {
                 }
                 string ovArch = Path.Combine(root, "rc3-overflow.ctv6archive");
                 WriteTestZipArchive(ovArch, p.Name ?? "", ovSnap.DocumentElement, createdUtc);
-                var ovEv = BuildEvidence(p, plan, projectPath, ovArch, createdUtc);
-                using (CitaviWritePlans.ArchiveLease(ovEv, plan.DocumentElement, DateTime.UtcNow)) { }
+                Reject(delegate {
+                    using (CitaviWritePlans.ArchiveLease(BuildEvidence(p, plan, projectPath, ovArch, createdUtc), plan.DocumentElement, DateTime.UtcNow)) { }
+                }, "N10 ArchiveLease rejects an archive with another Abstract");
+                var ovPlan = Doc(plan.OuterXml);
+                foreach (XmlElement rn in ovPlan.DocumentElement.SelectNodes("before/CitaviExchangeData/References/Reference")) {
+                    var ab = rn["Abstract"];
+                    if (ab == null) { ab = ovPlan.CreateElement("Abstract"); rn.AppendChild(ab); }
+                    ab.InnerText = bigAbstract;
+                }
+                var ovEv = BuildEvidence(p, ovPlan, projectPath, ovArch, createdUtc);
+                using (CitaviWritePlans.ArchiveLease(ovEv, ovPlan.DocumentElement, DateTime.UtcNow)) { }
                 Check(true, "P0-1 ArchiveLease parses real SQLite overflow pages (7 KiB Abstract before TitleSupplement/AccessDate)");
             }
         }
@@ -1708,15 +1742,15 @@ class C101ExtendedTests {
             // Missing targetIds MUST be rejected in Prepare AND Execute, preserving existing tags!
             Reject(delegate {
                 var bad = Doc("<proposal operation='assign-groups'><assignment referenceId='" + r2.Id + "' expectedIds='" + g1.Id + "'/></proposal>").DocumentElement;
-                CitaviWritePlans.Prepare(p, bad, projectPath, sessionRoot, token, sNow, null, safety);
+                PlanViewCheck.Prepare(p, bad, projectPath, sessionRoot, token, sNow, null, safety);
             }, "P0-2 Prepare rejects assign-groups with missing targetIds attribute");
             Reject(delegate {
                 var bad = Doc("<proposal operation='assign-keywords'><assignment referenceId='" + r2.Id + "' expectedIds='" + k1.Id + "'/></proposal>").DocumentElement;
-                CitaviWritePlans.Prepare(p, bad, projectPath, sessionRoot, token, sNow, null, safety);
+                PlanViewCheck.Prepare(p, bad, projectPath, sessionRoot, token, sNow, null, safety);
             }, "P0-2 Prepare rejects assign-keywords with missing targetIds attribute");
             Reject(delegate {
                 var bad = Doc("<proposal operation='assign-keywords'><assignment referenceId='" + r2.Id + "' targetIds='" + k1.Id + "'/></proposal>").DocumentElement;
-                CitaviWritePlans.Prepare(p, bad, projectPath, sessionRoot, token, sNow, null, safety);
+                PlanViewCheck.Prepare(p, bad, projectPath, sessionRoot, token, sNow, null, safety);
             }, "P0-2 Prepare rejects assign-keywords with missing expectedIds attribute");
             Reject(delegate {
                 var c = MakeCmd("assign-groups");
@@ -1730,11 +1764,11 @@ class C101ExtendedTests {
             // Explicit targetIds="" without allowClear="true" rejected when non-empty!
             Reject(delegate {
                 var bad = Doc("<proposal operation='assign-keywords'><assignment referenceId='" + r2.Id + "' expectedIds='" + k1.Id + "' targetIds=''/></proposal>").DocumentElement;
-                CitaviWritePlans.Prepare(p, bad, projectPath, sessionRoot, token, sNow, null, safety);
+                PlanViewCheck.Prepare(p, bad, projectPath, sessionRoot, token, sNow, null, safety);
             }, "P0-2 Prepare rejects clearing non-empty keywords without allowClear=true");
             // Explicit targetIds="" WITH allowClear="true" succeeds!
             var okClearProp = Doc("<proposal operation='assign-keywords'><assignment referenceId='" + r2.Id + "' expectedIds='" + k1.Id + "' targetIds='' allowClear='true'/></proposal>").DocumentElement;
-            var okClearPlan = CitaviWritePlans.Prepare(p, okClearProp, projectPath, sessionRoot, token, sNow, null, safety);
+            var okClearPlan = PlanViewCheck.Prepare(p, okClearProp, projectPath, sessionRoot, token, sNow, null, safety);
             Check(okClearPlan != null, "P0-2 Prepare accepts explicit empty targetIds WITH allowClear=true");
             var clearCmd = MakeCmd("assign-keywords");
             clearCmd.AppendChild(clearCmd.OwnerDocument.ImportNode(okClearProp["assignment"], true));
@@ -1756,7 +1790,7 @@ class C101ExtendedTests {
             var sRtf = snapFn();
             Reject(delegate {
                 var bad = Doc("<proposal operation='update-knowledge-item'><update id='" + rtfKi.Id + "'><expectedText>" + System.Security.SecurityElement.Escape(curPlain) + "</expectedText><text>Overwrite</text></update></proposal>").DocumentElement;
-                CitaviWritePlans.Prepare(p, bad, projectPath, sessionRoot, token, sRtf, null, safety);
+                PlanViewCheck.Prepare(p, bad, projectPath, sessionRoot, token, sRtf, null, safety);
             }, "P0-3 Prepare rejects Text edit on formatted RTF KnowledgeItem");
             Reject(delegate {
                 var c = MakeCmd("update-knowledge-item");
@@ -1767,7 +1801,7 @@ class C101ExtendedTests {
             // Updating only coreStatement (not Text) on a formatted RTF KnowledgeItem is still allowed!
             string curRtfCs = rtfKi.CoreStatement ?? "";
             var csProp = Doc("<proposal operation='update-knowledge-item'><update id='" + rtfKi.Id + "'><expectedCoreStatement>" + System.Security.SecurityElement.Escape(curRtfCs) + "</expectedCoreStatement><coreStatement>Neuer Titel</coreStatement></update></proposal>").DocumentElement;
-            Check(CitaviWritePlans.Prepare(p, csProp, projectPath, sessionRoot, token, sRtf, null, safety) != null, "P0-3 Prepare still allows coreStatement-only edit on formatted KI");
+            Check(PlanViewCheck.Prepare(p, csProp, projectPath, sessionRoot, token, sRtf, null, safety) != null, "P0-3 Prepare still allows coreStatement-only edit on formatted KI");
         }
 
         // === P1-1 & P2-2: Anchored native journal hash + full field checks + stale undo rejected in Prepare ===
@@ -1790,7 +1824,7 @@ class C101ExtendedTests {
 
             // Apply update-knowledge-item (CS + pageRange)
             var ukiProp = Doc("<proposal operation='update-knowledge-item'><update id='" + ki.Id + "'><expectedCoreStatement>P11-Before-CS</expectedCoreStatement><coreStatement>P11-After-CS</coreStatement><expectedPageRange>10-12</expectedPageRange><pageRange>20-25</pageRange></update></proposal>").DocumentElement;
-            var ukiPlan = CitaviWritePlans.Prepare(p, ukiProp, projectPath, sessionRoot, token, snap1, null, safety);
+            var ukiPlan = PlanViewCheck.Prepare(p, ukiProp, projectPath, sessionRoot, token, snap1, null, safety);
             string ukiHash = CitaviWritePlans.Hash(ukiPlan.DocumentElement);
             var ukiApply = Doc("<command/>").DocumentElement;
             ukiApply.SetAttribute("planSha256", ukiHash);
@@ -1817,13 +1851,13 @@ class C101ExtendedTests {
                 File.WriteAllText(ukiJPath, ukiOrig.Replace("10-12", "999"), new UTF8Encoding(false));
                 Reject(delegate {
                     var up = Doc("<proposal operation='undo-knowledge' undoRequestId='" + ukiReqId + "' originalSession='" + token + "'/>").DocumentElement;
-                    CitaviWritePlans.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safety);
+                    PlanViewCheck.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safety);
                 }, "P1-1 Prepare rejects undo-knowledge with tampered beforePageRange");
                 // Tamper harmless trailing space (caught by anchored SHA-256!)
                 File.WriteAllText(ukiJPath, ukiOrig + " ", new UTF8Encoding(false));
                 Reject(delegate {
                     var up = Doc("<proposal operation='undo-knowledge' undoRequestId='" + ukiReqId + "' originalSession='" + token + "'/>").DocumentElement;
-                    CitaviWritePlans.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safety);
+                    PlanViewCheck.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safety);
                 }, "P1-1 Prepare rejects undo-knowledge when nativeJournalSha256 anchor mismatches");
             } finally { File.WriteAllText(ukiJPath, ukiOrig, new UTF8Encoding(false)); }
 
@@ -1831,7 +1865,7 @@ class C101ExtendedTests {
             ki.CoreStatement = "DriftedExternally";
             Reject(delegate {
                 var up = Doc("<proposal operation='undo-knowledge' undoRequestId='" + ukiReqId + "' originalSession='" + token + "'/>").DocumentElement;
-                CitaviWritePlans.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safety);
+                PlanViewCheck.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safety);
             }, "P2-2 Prepare rejects stale undo-knowledge when KI drifted after forward apply");
             ki.CoreStatement = "P11-After-CS";
 
@@ -1841,7 +1875,7 @@ class C101ExtendedTests {
             string archTask = Path.Combine(root, "rc3-p11-task.ctv6archive");
             WriteTestZipArchive(archTask, p.Name ?? "", utSnap.DocumentElement, createdUtc);
             var utProp = Doc("<proposal operation='update-task'><task id='" + tk.Id + "' expectedName='P11-Task-Before' name='P11-Task-After' expectedState='NotStarted' state='Done' expectedImportance='Middle' importance='High'><expectedNotes>NoteBefore</expectedNotes><notes>NoteAfter</notes></task></proposal>").DocumentElement;
-            var utPlan = CitaviWritePlans.Prepare(p, utProp, projectPath, sessionRoot, token, utSnap, null, safetyTask);
+            var utPlan = PlanViewCheck.Prepare(p, utProp, projectPath, sessionRoot, token, utSnap, null, safetyTask);
             string utHash = CitaviWritePlans.Hash(utPlan.DocumentElement);
             var utApply = Doc("<command/>").DocumentElement;
             utApply.SetAttribute("planSha256", utHash);
@@ -1863,12 +1897,12 @@ class C101ExtendedTests {
                 File.WriteAllText(utJPath, utOrig.Replace("NoteBefore", "FORGED-NOTE"), new UTF8Encoding(false));
                 Reject(delegate {
                     var up = Doc("<proposal operation='undo-organize' undoRequestId='" + utReqId + "' originalSession='" + token + "'/>").DocumentElement;
-                    CitaviWritePlans.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safetyTask);
+                    PlanViewCheck.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safetyTask);
                 }, "P1-1 Prepare rejects undo-organize with tampered beforeNotes in task journal");
                 File.WriteAllText(utJPath, utOrig.Replace("beforeImportance=\"Middle\"", "beforeImportance=\"Low\""), new UTF8Encoding(false));
                 Reject(delegate {
                     var up = Doc("<proposal operation='undo-organize' undoRequestId='" + utReqId + "' originalSession='" + token + "'/>").DocumentElement;
-                    CitaviWritePlans.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safetyTask);
+                    PlanViewCheck.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safetyTask);
                 }, "P1-1 Prepare rejects undo-organize with tampered beforeImportance in task journal");
             } finally { File.WriteAllText(utJPath, utOrig, new UTF8Encoding(false)); }
 
@@ -1876,7 +1910,7 @@ class C101ExtendedTests {
             tk.Name = "DriftedTask";
             Reject(delegate {
                 var up = Doc("<proposal operation='undo-organize' undoRequestId='" + utReqId + "' originalSession='" + token + "'/>").DocumentElement;
-                CitaviWritePlans.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safetyTask);
+                PlanViewCheck.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safetyTask);
             }, "P2-2 Prepare rejects stale undo-organize when task drifted after forward apply");
             tk.Name = "P11-Task-After";
         }
@@ -1893,7 +1927,7 @@ class C101ExtendedTests {
             string arch1 = Path.Combine(root, "rc3-t1-" + lateDrift + ".ctv6archive");
             WriteTestZipArchive(arch1, p.Name ?? "", snap1.DocumentElement, createdUtc);
             var prop = Doc("<proposal operation='update-knowledge-item'><update id='" + ki.Id + "'><expectedText>T1-Original-Text</expectedText><text>T1-Mutated-Text</text></update></proposal>").DocumentElement;
-            var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, snap1, null, safety);
+            var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, snap1, null, safety);
             string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
             int snapCall = 0;
             Func<XmlDocument> tamperedAfterSnapFn = delegate {
@@ -1947,7 +1981,7 @@ class C101ExtendedTests {
             string archCsv = Path.Combine(root, "rc3-csv.ctv6archive");
             WriteTestZipArchive(archCsv, p.Name ?? "", csvSnap.DocumentElement, createdUtc);
             var csvProp = Doc("<proposal operation='assign-keywords'><assignment referenceId='" + r2.Id + "' expectedIds='' targetIds=' " + k1.Id + " '/></proposal>").DocumentElement;
-            var csvPlan = CitaviWritePlans.Prepare(p, csvProp, projectPath, sessionRoot, token, csvSnap, null, safetyCsv);
+            var csvPlan = PlanViewCheck.Prepare(p, csvProp, projectPath, sessionRoot, token, csvSnap, null, safetyCsv);
             Check(csvPlan.DocumentElement["command"]["assignment"].GetAttribute("targetIds") == k1.Id.ToString(), "P1-2 Prepare canonicalizes CSV whitespace in targetIds");
             string csvHash = CitaviWritePlans.Hash(csvPlan.DocumentElement);
             var csvApply = Doc("<command/>").DocumentElement;
@@ -2011,8 +2045,9 @@ class C101ExtendedTests {
                 CitaviMacro.AtomicSave(cdoc, reqPath);
                 CitaviMacro.ProcessRequestCoreAsync(p, reqPath, sessionDir, token, p.Key, projectPath, true, delegate { }, delegate { return Task.FromResult(0); }, sessionRoot, sessionRoot, null, null, false, false, false).GetAwaiter().GetResult();
                 var resp = CitaviMacro.LoadXml(Path.Combine(sessionDir, reqId + ".response.xml")).DocumentElement;
-                Check(resp.GetAttribute("ok") == "false" && resp["error"].InnerText.IndexOf("Zitationsstil", StringComparison.OrdinalIgnoreCase) >= 0,
-                    "Transition 2 / P1-3 GuardCloudMutation blocks writes while IsStyleChangePending is latched");
+                Check(resp.GetAttribute("ok") == "false" && resp["error"].InnerText.IndexOf("Zitationsstil", StringComparison.OrdinalIgnoreCase) >= 0
+                    && resp["error"].InnerText.Contains("neu gestartet"),
+                    "Transition 2 / P1-3 GuardCloudMutation blocks writes while IsStyleChangePending is latched and names the restart");
             } finally {
                 tcs.TrySetResult(0);
                 CitaviOrganizeStyle.StyleChangeOverride = null;
@@ -2116,7 +2151,7 @@ class C101ExtendedTests {
             string arch1 = Path.Combine(root, "rc3-t3.ctv6archive");
             WriteTestZipArchive(arch1, p.Name ?? "", snap1.DocumentElement, createdUtc);
             var prop = Doc("<proposal operation='apply-batch'><change id='" + r1.Id + "' field='Subtitle'><value>T3-Subtitle</value></change></proposal>").DocumentElement;
-            var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, snap1, null, safety);
+            var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, snap1, null, safety);
             string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
             var applyCmd = Doc("<command/>").DocumentElement;
             applyCmd.SetAttribute("planSha256", planHash);
@@ -2159,7 +2194,7 @@ class C101ExtendedTests {
                 string arch1 = Path.Combine(root, "rc3-t4-" + (tampered ? "bad" : "ok") + ".ctv6archive");
                 WriteTestZipArchive(arch1, p.Name ?? "", snap1.DocumentElement, createdUtc);
                 var prop = Doc("<proposal operation='update-knowledge-item'><update id='" + ki.Id + "'><expectedText>T4-Text-Before</expectedText><text>T4-Text-After</text></update></proposal>").DocumentElement;
-                var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, snap1, null, safety);
+                var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, snap1, null, safety);
                 string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
                 var applyCmd = Doc("<command/>").DocumentElement;
                 applyCmd.SetAttribute("planSha256", planHash);
@@ -2266,7 +2301,7 @@ class C101ExtendedTests {
 
             // Prepare freezes canonical quads + expectedPdfSha256 onto <highlight>!
             var hlProp = Doc("<proposal operation='add-pdf-highlight'><highlight knowledgeItemId='" + ki.Id + "' locationId='" + loc.Id + "' color='green' quads='1:72,700,220,720' allowLinked='true' allowMultiple='true'/></proposal>").DocumentElement;
-            var hlPlan = CitaviWritePlans.Prepare(p, hlProp, projectPath, sessionRoot, token, snap1, null, safety);
+            var hlPlan = PlanViewCheck.Prepare(p, hlProp, projectPath, sessionRoot, token, snap1, null, safety);
             var frozenHl = hlPlan.DocumentElement["command"]["highlight"];
             Check(!String.IsNullOrEmpty(frozenHl.GetAttribute("quads")) && frozenHl.GetAttribute("expectedPdfSha256") == CitaviPdfImport.Hash(pdfPath),
                 "P1-10 Prepare freezes canonical quads and expectedPdfSha256 onto highlight");
@@ -2362,7 +2397,7 @@ class C101ExtendedTests {
             var safety = new CloudWriteSafety(Path.Combine(root, "rc3-p23-safety"), p.Key, projectPath, "fixture:p23");
             var s23 = snapFn();
             var prop = Doc("<proposal operation='apply-batch'><change id='" + r1.Id + "' field='Edition'><value>2.</value></change></proposal>").DocumentElement;
-            var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, s23, null, safety);
+            var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, s23, null, safety);
             DateTime fixedNow = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
             string eq24Utc = fixedNow.AddHours(-24).ToString("o");
             string ok23Utc = fixedNow.AddSeconds(-86399).ToString("o");
@@ -2427,7 +2462,7 @@ class C101ExtendedTests {
             p.Thoughts.Add(ki);
             var snap1 = snapFn();
             var prop = Doc("<proposal operation='update-knowledge-item'><update id='" + ki.Id + "'><expectedText>RC4-P0-Original-Text</expectedText><text>RC4-P0-ShouldNotWrite</text></update></proposal>").DocumentElement;
-            var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, snap1, null, safety);
+            var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, snap1, null, safety);
             string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
 
             // P0-a: Minimal Reference+Location-only SQLite archive (valid CRCs, valid IDs, missing KnowledgeItem table!)
@@ -2486,7 +2521,7 @@ class C101ExtendedTests {
             };
             var cSnap = cloudSnapFn();
             var prop = Doc("<proposal operation='apply-batch'><change id='" + r1.Id + "' field='Edition'><value>3.</value></change></proposal>").DocumentElement;
-            var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, cSnap, null, safety);
+            var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, cSnap, null, safety);
             string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
 
             // (1) Missing attachment entry in ZIP MUST be rejected before mutation!
@@ -2548,7 +2583,7 @@ class C101ExtendedTests {
             string staleKwArch = Path.Combine(root, "rc4-p0-stale-kw.ctv6archive");
             WriteTestZipArchive(staleKwArch, p.Name ?? "", emptyKwSnap.DocumentElement, createdUtc);
             var prop = Doc("<proposal operation='assign-keywords'><assignment referenceId='" + r2.Id + "' expectedIds='" + k1.Id + "' targetIds='' allowClear='true'/></proposal>").DocumentElement;
-            var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, withKwSnap, null, safety);
+            var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, withKwSnap, null, safety);
             string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
             int nativeCalls = 0;
             Reject(delegate {
@@ -2576,7 +2611,7 @@ class C101ExtendedTests {
             string arch1 = Path.Combine(root, "rc4-p11-guard.ctv6archive");
             WriteTestZipArchive(arch1, p.Name ?? "", snap1.DocumentElement, createdUtc);
             var prop = Doc("<proposal operation='update-knowledge-item'><update id='" + ki.Id + "'><expectedText>GuardBefore</expectedText><text>GuardMutated</text></update></proposal>").DocumentElement;
-            var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, snap1, null, safety);
+            var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, snap1, null, safety);
             string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
             bool guardRevoked = false;
             Action liveGuard = delegate { if (guardRevoked) throw new InvalidOperationException("Schreibfreigabe entzogen / Projekt gewechselt."); };
@@ -2618,7 +2653,7 @@ class C101ExtendedTests {
             string archA = Path.Combine(root, "rc4-p12a.ctv6archive");
             WriteTestZipArchive(archA, p.Name ?? "", snapA.DocumentElement, createdUtc);
             var propA = Doc("<proposal operation='add-subheading'><subheading categoryId='" + catSub.Id + "' position='end' afterId='" + kA.Id + "'><title>RC4-Mitte</title></subheading></proposal>").DocumentElement;
-            var planA = CitaviWritePlans.Prepare(p, propA, projectPath, sessionRoot, token, snapA, null, safetyA);
+            var planA = PlanViewCheck.Prepare(p, propA, projectPath, sessionRoot, token, snapA, null, safetyA);
             string hashA = CitaviWritePlans.Hash(planA.DocumentElement);
             var applyA = Doc("<command/>").DocumentElement;
             applyA.SetAttribute("planSha256", hashA);
@@ -2647,7 +2682,7 @@ class C101ExtendedTests {
             string archB = Path.Combine(root, "rc4-p12b.ctv6archive");
             WriteTestZipArchive(archB, p.Name ?? "", snapB.DocumentElement, createdUtc);
             var propB = Doc("<proposal operation='add-subheading'><subheading categoryId='" + catSub.Id + "' position='first'><title>RC4-Rollback-Sub</title></subheading></proposal>").DocumentElement;
-            var planB = CitaviWritePlans.Prepare(p, propB, projectPath, sessionRoot, token, snapB, null, safetyB);
+            var planB = PlanViewCheck.Prepare(p, propB, projectPath, sessionRoot, token, snapB, null, safetyB);
             string hashB = CitaviWritePlans.Hash(planB.DocumentElement);
             int subSnapCalls = 0;
             Func<XmlDocument> tamperedSubSnap = delegate {
@@ -2689,7 +2724,7 @@ class C101ExtendedTests {
             var snapMissing = snapFn();
             Reject(delegate {
                 var prop = Doc("<proposal operation='add-pdf-highlight'><highlight knowledgeItemId='" + ki.Id + "' locationId='" + missingLoc.Id + "' color='yellow' quads='1:72,700,150,715' allowLinked='true'/></proposal>").DocumentElement;
-                CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, snapMissing, null, safety);
+                PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, snapMissing, null, safety);
             }, "RC4 P1-3a Prepare rejects add-pdf-highlight with explicit quads when PDF file is not available for SHA-256 pinning");
             r1.Locations.Remove(missingLoc);
 
@@ -2700,7 +2735,7 @@ class C101ExtendedTests {
             string archReal = Path.Combine(root, "rc4-p13-real.ctv6archive");
             WriteTestZipArchive(archReal, p.Name ?? "", snapReal.DocumentElement, createdUtc);
             var okProp = Doc("<proposal operation='add-pdf-highlight'><highlight knowledgeItemId='" + ki.Id + "' locationId='" + okLoc.Id + "' color='yellow' quads='1:72,700,150,715' allowLinked='true' allowMultiple='true'/></proposal>").DocumentElement;
-            var okPlan = CitaviWritePlans.Prepare(p, okProp, projectPath, sessionRoot, token, snapReal, null, safety);
+            var okPlan = PlanViewCheck.Prepare(p, okProp, projectPath, sessionRoot, token, snapReal, null, safety);
             okPlan.DocumentElement["command"]["highlight"].RemoveAttribute("expectedPdfSha256");
             string forgedHash = CitaviWritePlans.Hash(okPlan.DocumentElement);
             int nativeCalls = 0;
@@ -2752,7 +2787,7 @@ class C101ExtendedTests {
             string arch1 = Path.Combine(root, "rc4-p15.ctv6archive");
             WriteTestZipArchive(arch1, p.Name ?? "", snap1.DocumentElement, createdUtc);
             var prop = Doc("<proposal operation='update-knowledge-item'><update id='" + ki.Id + "'><expectedCoreStatement>" + System.Security.SecurityElement.Escape(ki.CoreStatement ?? "") + "</expectedCoreStatement><coreStatement>RC4-P15-ManualCS</coreStatement></update></proposal>").DocumentElement;
-            var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, snap1, null, safety);
+            var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, snap1, null, safety);
             string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
             var ac = Doc("<command/>").DocumentElement;
             ac.SetAttribute("planSha256", planHash);
@@ -2783,14 +2818,14 @@ class C101ExtendedTests {
                 File.WriteAllText(jPath, jOrig.Replace("beforeCoreStatementUpdateType=\"Automatic\"", "beforeCoreStatementUpdateType=\"Manual\""), new UTF8Encoding(false));
                 Reject(delegate {
                     var up = Doc("<proposal operation='undo-knowledge' undoRequestId='" + reqId + "' originalSession='" + token + "'/>").DocumentElement;
-                    CitaviWritePlans.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safety);
+                    PlanViewCheck.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safety);
                 }, "RC4 P1-5 historical RC2 undo-knowledge without nativeJournalSha256 rejects tampered beforeCoreStatementUpdateType against wp/before");
             } finally {
                 File.WriteAllText(jPath, jOrig, new UTF8Encoding(false));
             }
             // Restored exact journal passes Prepare!
             var okUndoProp = Doc("<proposal operation='undo-knowledge' undoRequestId='" + reqId + "' originalSession='" + token + "'/>").DocumentElement;
-            Check(CitaviWritePlans.Prepare(p, okUndoProp, projectPath, sessionRoot, token, snapFn(), null, safety) != null,
+            Check(PlanViewCheck.Prepare(p, okUndoProp, projectPath, sessionRoot, token, snapFn(), null, safety) != null,
                 "RC4 P1-5 historical RC2 undo-knowledge without nativeJournalSha256 succeeds when all fields match wp/before");
         }
 
@@ -2805,7 +2840,7 @@ class C101ExtendedTests {
             WriteTestZipArchive(archBefore, p.Name ?? "", snapBefore.DocumentElement, createdUtc);
 
             var prop = Doc("<proposal operation='convert-commentary'><relations operation='convert-commentary' parentReferenceId='" + comm.Id + "' targetParentType='LegalCommentary' targetChildType='ContributionInLegalCommentary' maximumAffectedReferences='10'/></proposal>").DocumentElement;
-            var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, snapBefore, null, safety);
+            var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, snapBefore, null, safety);
             string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
             var ac = Doc("<command/>").DocumentElement;
             ac.SetAttribute("planSha256", planHash);
@@ -2884,7 +2919,7 @@ class C101ExtendedTests {
             WriteTestZipArchive(utf8Arch, p.Name ?? "", sBefore.DocumentElement, createdUtc, null, false, false, false, false);
 
             var prop = Doc("<proposal operation='apply-batch'><change id='" + r1.Id + "' field='Doi'><value>10.1000/rc5-nachher</value></change><change id='" + r1.Id + "' field='Isbn'><value>978-3-16-148411-7</value></change><change id='" + r1.Id + "' field='PageRange'><value>30-45</value></change></proposal>").DocumentElement;
-            var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, sBefore, null, safety);
+            var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, sBefore, null, safety);
             string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
 
             // Both UTF-16LE and UTF-8 archives pass ArchiveLease with populated DOI, ISBN, PageRange!
@@ -2962,7 +2997,7 @@ class C101ExtendedTests {
             p.Tasks.Add(tk);
             var sNow = snapFn();
             var prop = Doc("<proposal operation='update-task'><task id='" + tk.Id + "' expectedImportance='High' importance='Low'/></proposal>").DocumentElement;
-            var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, sNow, null, safety);
+            var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, sNow, null, safety);
             string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
 
             // Stale Importance (Middle in archive vs High live) with identical ID/Name/Notes/State!
@@ -3013,7 +3048,7 @@ class C101ExtendedTests {
             string[] revOrder = curOrder.Reverse().ToArray();
             var sNow = snapFn();
             var prop = Doc("<proposal operation='reorder-organizer'><reorderOrganizer categoryId='" + catOrg.Id + "' expectedAutoSort='false' targetAutoSort='false' expectedOrder='" + String.Join(",", curOrder) + "' targetOrder='" + String.Join(",", revOrder) + "'/></proposal>").DocumentElement;
-            var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, sNow, null, safety);
+            var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, sNow, null, safety);
             string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
 
             // Swap :position in archive snapshot -> same membership, DIFFERENT KnowledgeItemIndex order!
@@ -3054,7 +3089,7 @@ class C101ExtendedTests {
                 };
                 var bs = badCacheSnapFn();
                 var prop = Doc("<proposal operation='apply-batch'><change id='" + r1.Id + "' field='Edition'><value>4.</value></change></proposal>").DocumentElement;
-                var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, bs, null, safety);
+                var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, bs, null, safety);
                 string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
                 string badArch = Path.Combine(root, "rc5-p02-" + badCase.Item1 + ".ctv6archive");
                 WriteTestZipArchive(badArch, p.Name ?? "", bs.DocumentElement, createdUtc);
@@ -3080,7 +3115,7 @@ class C101ExtendedTests {
             string extraArch = Path.Combine(root, "rc5-p02-extra.ctv6archive");
             WriteTestZipArchive(extraArch, p.Name ?? "", extraAttSnap.DocumentElement, createdUtc);
             var prop2 = Doc("<proposal operation='apply-batch'><change id='" + r1.Id + "' field='Edition'><value>5.</value></change></proposal>").DocumentElement;
-            var plan2 = CitaviWritePlans.Prepare(p, prop2, projectPath, sessionRoot, token, cleanSnap, null, safety);
+            var plan2 = PlanViewCheck.Prepare(p, prop2, projectPath, sessionRoot, token, cleanSnap, null, safety);
             Reject(delegate {
                 using (CitaviWritePlans.ArchiveLease(BuildEvidence(p, plan2, projectPath, extraArch, createdUtc), plan2.DocumentElement, DateTime.UtcNow)) { }
             }, "RC5 P0-2 bidirectional check rejects extra SQLite/ZIP attachment not present in snapshot");
@@ -3097,7 +3132,7 @@ class C101ExtendedTests {
             string archP03 = Path.Combine(root, "rc5-p03.ctv6archive");
             WriteTestZipArchive(archP03, p.Name ?? "", sBefore.DocumentElement, createdUtc);
             var prop = Doc("<proposal operation='add-subheading'><subheading categoryId='" + catP03.Id + "' position='end'><title>RC5-Sub-Temp</title></subheading></proposal>").DocumentElement;
-            var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, sBefore, null, safety);
+            var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, sBefore, null, safety);
             string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
             int sc = 0;
             string nativeCreatedId = "";
@@ -3154,7 +3189,7 @@ class C101ExtendedTests {
             string archMid = Path.Combine(root, "rc5-p11-mid.ctv6archive");
             WriteTestZipArchive(archMid, p.Name ?? "", sBefore.DocumentElement, createdUtc);
             var prop = Doc("<proposal operation='update-knowledge-item'><update id='" + kiA.Id + "'><expectedText>MidBeforeA</expectedText><text>MidAfterA</text></update><update id='" + kiB.Id + "'><expectedText>MidBeforeB</expectedText><text>MidAfterB</text></update></proposal>").DocumentElement;
-            var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, sBefore, null, safety);
+            var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, sBefore, null, safety);
             string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
             bool inComp = false;
             int compGuardCalls = 0;
@@ -3220,7 +3255,7 @@ class C101ExtendedTests {
             }
             Reject(delegate {
                 var prop = Doc("<proposal operation='add-subheading'><subheading categoryId='" + catPos.Id + "' position='end' afterId='" + p1.Id + "'><title>ShouldReject</title></subheading></proposal>").DocumentElement;
-                CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, sMissingBeforePos, null, safety);
+                PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, sMissingBeforePos, null, safety);
             }, "RC5 P1-2 Prepare rejects add-subheading when before-snapshot lacks :position data");
 
             // Strip :position from afterSnapshot -> VerifyCheckpointDiff MUST reject (never skip order check)!
@@ -3239,7 +3274,7 @@ class C101ExtendedTests {
             var ki = r1.Quotations[0];
             var sLock = snapFn();
             var hlProp = Doc("<proposal operation='add-pdf-highlight'><highlight knowledgeItemId='" + ki.Id + "' locationId='" + lockLoc.Id + "' color='yellow' quads='1:72,700,150,715' allowLinked='true' allowMultiple='true'/></proposal>").DocumentElement;
-            var hlPlan = CitaviWritePlans.Prepare(p, hlProp, projectPath, sessionRoot, token, sLock, null, safety);
+            var hlPlan = PlanViewCheck.Prepare(p, hlProp, projectPath, sessionRoot, token, sLock, null, safety);
             var hlCmd = Doc("<command/>").DocumentElement;
             hlCmd.SetAttribute("operation", "add-pdf-highlight");
             hlCmd.SetAttribute("requestId", Guid.NewGuid().ToString("N"));
@@ -3302,7 +3337,7 @@ class C101ExtendedTests {
             string arch1 = Path.Combine(root, "rc5-p15.ctv6archive");
             WriteTestZipArchive(arch1, p.Name ?? "", s1.DocumentElement, createdUtc);
             var prop = Doc("<proposal operation='update-knowledge-item'><update id='" + ki.Id + "'><expectedCoreStatement>" + System.Security.SecurityElement.Escape(ki.CoreStatement ?? "") + "</expectedCoreStatement><coreStatement>RC5-P15-Manual</coreStatement></update></proposal>").DocumentElement;
-            var plan = CitaviWritePlans.Prepare(p, prop, projectPath, sessionRoot, token, s1, null, safety);
+            var plan = PlanViewCheck.Prepare(p, prop, projectPath, sessionRoot, token, s1, null, safety);
             string planHash = CitaviWritePlans.Hash(plan.DocumentElement);
             var ac = Doc("<command/>").DocumentElement;
             ac.SetAttribute("planSha256", planHash);
@@ -3333,13 +3368,13 @@ class C101ExtendedTests {
                 File.WriteAllText(jPath, jOrig.Replace("afterCoreStatementUpdateType=\"Manual\"", ""), new UTF8Encoding(false));
                 Reject(delegate {
                     var up = Doc("<proposal operation='undo-knowledge' undoRequestId='" + reqId + "' originalSession='" + token + "'/>").DocumentElement;
-                    CitaviWritePlans.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safety);
+                    PlanViewCheck.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safety);
                 }, "RC5 P1-5 historical RC2 undo-knowledge rejects missing afterCoreStatementUpdateType");
                 // Contradicting afterCoreStatementUpdateType="Automatic" -> Prepare MUST reject!
                 File.WriteAllText(jPath, jOrig.Replace("afterCoreStatementUpdateType=\"Manual\"", "afterCoreStatementUpdateType=\"Automatic\""), new UTF8Encoding(false));
                 Reject(delegate {
                     var up = Doc("<proposal operation='undo-knowledge' undoRequestId='" + reqId + "' originalSession='" + token + "'/>").DocumentElement;
-                    CitaviWritePlans.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safety);
+                    PlanViewCheck.Prepare(p, up, projectPath, sessionRoot, token, snapFn(), null, safety);
                 }, "RC5 P1-5 historical RC2 undo-knowledge rejects contradicting afterCoreStatementUpdateType=Automatic");
             } finally {
                 File.WriteAllText(jPath, jOrig, new UTF8Encoding(false));
@@ -3374,7 +3409,7 @@ class C101ExtendedTests {
 
             var sNow = snapFn();
             var qProp = Doc("<proposal operation='update-knowledge-item'><update id='" + kiQ.Id + "'><expectedText>RC6-TitleBound-Text</expectedText><text>RC6-TitleBound-After</text></update></proposal>").DocumentElement;
-            var qPlan = CitaviWritePlans.Prepare(p, qProp, projectPath, sessionRoot, token, sNow, null, safety);
+            var qPlan = PlanViewCheck.Prepare(p, qProp, projectPath, sessionRoot, token, sNow, null, safety);
             string qHash = CitaviWritePlans.Hash(qPlan.DocumentElement);
 
             // (1) Identical fields, ReferenceID swapped r1 -> r2!
@@ -3411,7 +3446,7 @@ class C101ExtendedTests {
 
             // (3) Standalone thought (no ReferenceID) whose archive assigns ReferenceID=r1!
             var tProp = Doc("<proposal operation='update-knowledge-item'><update id='" + kiT.Id + "'><expectedText>RC6-Standalone-Text</expectedText><text>RC6-Standalone-After</text></update></proposal>").DocumentElement;
-            var tPlan = CitaviWritePlans.Prepare(p, tProp, projectPath, sessionRoot, token, sNow, null, safety);
+            var tPlan = PlanViewCheck.Prepare(p, tProp, projectPath, sessionRoot, token, sNow, null, safety);
             string tHash = CitaviWritePlans.Hash(tPlan.DocumentElement);
             var forgedRefSnap = Doc(sNow.DocumentElement.OuterXml);
             var forgedKiNode = forgedRefSnap.DocumentElement.SelectNodes("KnowledgeItems/KnowledgeItem").Cast<XmlElement>().First(x => x.GetAttribute("id") == kiT.Id.ToString());
@@ -3460,7 +3495,7 @@ class C101ExtendedTests {
 
             var sNow = snapFn();
             var tProp = Doc("<proposal operation='update-task'><task id='" + tkRef.Id + "' expectedName='RC6-RefTask' name='RC6-RefTask-Done'/></proposal>").DocumentElement;
-            var tPlan = CitaviWritePlans.Prepare(p, tProp, projectPath, sessionRoot, token, sNow, null, safety);
+            var tPlan = PlanViewCheck.Prepare(p, tProp, projectPath, sessionRoot, token, sNow, null, safety);
             string tHash = CitaviWritePlans.Hash(tPlan.DocumentElement);
 
             // (1) Identical task fields, ReferenceID swapped r1 -> r2!
@@ -3481,7 +3516,7 @@ class C101ExtendedTests {
 
             // (2) Project-level task (no ReferenceID) whose archive assigns ReferenceID=r1!
             var pProp = Doc("<proposal operation='update-task'><task id='" + tkProj.Id + "' expectedName='RC6-ProjTask' name='RC6-ProjTask-After'/></proposal>").DocumentElement;
-            var pPlan = CitaviWritePlans.Prepare(p, pProp, projectPath, sessionRoot, token, sNow, null, safety);
+            var pPlan = PlanViewCheck.Prepare(p, pProp, projectPath, sessionRoot, token, sNow, null, safety);
             string pHash = CitaviWritePlans.Hash(pPlan.DocumentElement);
             var forgedTSnap = Doc(sNow.DocumentElement.OuterXml);
             var forgedTNode = forgedTSnap.DocumentElement.SelectNodes("TaskItems/TaskItem").Cast<XmlElement>().First(x => x.GetAttribute("id") == tkProj.Id.ToString());
@@ -3530,7 +3565,7 @@ class C101ExtendedTests {
             string archKi = Path.Combine(root, "rc6-p02a.ctv6archive");
             WriteTestZipArchive(archKi, p.Name ?? "", sKi.DocumentElement, createdUtc);
             var kiProp = Doc("<proposal operation='update-knowledge-item'><update id='" + kiPlanned.Id + "'><expectedText>P02a-Planned-Before</expectedText><text>P02a-Planned-After</text></update></proposal>").DocumentElement;
-            var kiPlan = CitaviWritePlans.Prepare(p, kiProp, projectPath, sessionRoot, token, sKi, null, safetyKi);
+            var kiPlan = PlanViewCheck.Prepare(p, kiProp, projectPath, sessionRoot, token, sKi, null, safetyKi);
             string kiHash = CitaviWritePlans.Hash(kiPlan.DocumentElement);
             int sc = 0;
             Func<XmlDocument> driftKiSnap = delegate {
@@ -3576,7 +3611,7 @@ class C101ExtendedTests {
             string archTk = Path.Combine(root, "rc6-p02b.ctv6archive");
             WriteTestZipArchive(archTk, p.Name ?? "", sTk.DocumentElement, createdUtc);
             var tkProp = Doc("<proposal operation='update-task'><task id='" + tkPlanned.Id + "' expectedName='P02b-Planned-Before' name='P02b-Planned-After'/></proposal>").DocumentElement;
-            var tkPlan = CitaviWritePlans.Prepare(p, tkProp, projectPath, sessionRoot, token, sTk, null, safetyTk);
+            var tkPlan = PlanViewCheck.Prepare(p, tkProp, projectPath, sessionRoot, token, sTk, null, safetyTk);
             string tkHash = CitaviWritePlans.Hash(tkPlan.DocumentElement);
             int scTk = 0;
             Func<XmlDocument> driftTkSnap = delegate {
@@ -3767,11 +3802,11 @@ class C101ExtendedTests {
         // 1. Prepare update-task and update-knowledge-item plans on the Citavi-generated project
         var sBefore = snapFn();
         var tkProp = Doc("<proposal operation='update-task'><task id='" + ctk.Id + "' expectedName='Citavi Gen Task Before' name='Citavi Gen Task After'/></proposal>").DocumentElement;
-        var tkPlan = CitaviWritePlans.Prepare(cp, tkProp, projectPath, sessionRoot, token, sBefore, null, safety);
+        var tkPlan = PlanViewCheck.Prepare(cp, tkProp, projectPath, sessionRoot, token, sBefore, null, safety);
         string tkHash = CitaviWritePlans.Hash(tkPlan.DocumentElement);
 
         var kiProp = Doc("<proposal operation='update-knowledge-item'><update id='" + cki.Id + "'><expectedText>Citavi Gen KI Before</expectedText><text>Citavi Gen KI After</text></update></proposal>").DocumentElement;
-        var kiPlan = CitaviWritePlans.Prepare(cp, kiProp, projectPath, sessionRoot, token, sBefore, null, safety);
+        var kiPlan = PlanViewCheck.Prepare(cp, kiProp, projectPath, sessionRoot, token, sBefore, null, safety);
         string kiHash = CitaviWritePlans.Hash(kiPlan.DocumentElement);
 
         // 2. NEGATIVE: Wrong-ReferenceID Citavi-generated archive -> 0 native calls for update-task AND update-knowledge-item!
@@ -3823,7 +3858,7 @@ class C101ExtendedTests {
             // (b) A FRESH Citavi-saved archive (validArch2) MUST PASS AND contain BOTH expected prior values when restored!
             var safety2 = new CloudWriteSafety(Path.Combine(baseDir, "safety-plan2"), cp.Key, projectPath, "fixture:rc7-citavi-plan2");
             var s2 = snapFn();
-            var kiPlan2 = CitaviWritePlans.Prepare(cp, kiProp, projectPath, sessionRoot, token, s2, null, safety2);
+            var kiPlan2 = PlanViewCheck.Prepare(cp, kiProp, projectPath, sessionRoot, token, s2, null, safety2);
             string kiHash2 = CitaviWritePlans.Hash(kiPlan2.DocumentElement);
 
             // (a) OLD archive from before Plan 1 MUST FAIL BEFORE ANY NATIVE WRITE (nc == 0)!
@@ -3904,7 +3939,7 @@ class C101ExtendedTests {
             var safety3 = new CloudWriteSafety(Path.Combine(baseDir, "safety-plan3"), cp.Key, projectPath, "fixture:rc8-citavi-reflink");
             var s3 = snapFn();
             var tkProp3 = Doc("<proposal operation='update-task'><task id='" + ctk.Id + "' expectedName='Citavi Gen Task After' name='Citavi Gen Task After Link'/></proposal>").DocumentElement;
-            var tkPlan3 = CitaviWritePlans.Prepare(cp, tkProp3, projectPath, sessionRoot, token, s3, null, safety3);
+            var tkPlan3 = PlanViewCheck.Prepare(cp, tkProp3, projectPath, sessionRoot, token, s3, null, safety3);
             string tkHash3 = CitaviWritePlans.Hash(tkPlan3.DocumentElement);
 
             // (a) Archive WITHOUT the ReferenceLink MUST FAIL with 0 native calls!
@@ -4045,7 +4080,7 @@ class C101ExtendedTests {
             var safety4 = new CloudWriteSafety(Path.Combine(baseDir, "safety-plan4"), cp.Key, projectPath, "fixture:rc9-citavi-catorder");
             var s4 = snapFn();
             var tkProp4 = Doc("<proposal operation='update-task'><task id='" + ctk.Id + "' expectedName='Citavi Gen Task After Link' name='Citavi Gen Task After CatOrder'/></proposal>").DocumentElement;
-            var tkPlan4 = CitaviWritePlans.Prepare(cp, tkProp4, projectPath, sessionRoot, token, s4, null, safety4);
+            var tkPlan4 = PlanViewCheck.Prepare(cp, tkProp4, projectPath, sessionRoot, token, s4, null, safety4);
             string tkHash4 = CitaviWritePlans.Hash(tkPlan4.DocumentElement);
 
             int staleCatNc = 0;
@@ -4192,7 +4227,7 @@ class C101ExtendedTests {
             try {
                 var snapAfterTitle = snapFn();
                 var tkProp = Doc("<proposal operation='update-task'><task id='" + tk.Id + "' expectedName='RC7-RefStale-Task' name='RC7-RefStale-Task-Done'/></proposal>").DocumentElement;
-                var tkPlan = CitaviWritePlans.Prepare(p, tkProp, projectPath, sessionRoot, token, snapAfterTitle, null, safety);
+                var tkPlan = PlanViewCheck.Prepare(p, tkProp, projectPath, sessionRoot, token, snapAfterTitle, null, safety);
                 string tkHash = CitaviWritePlans.Hash(tkPlan.DocumentElement);
                 int nc = 0;
                 Reject(delegate {
@@ -4221,7 +4256,7 @@ class C101ExtendedTests {
             string archRo = Path.Combine(root, "rc7-p1-ro.ctv6archive");
             WriteTestZipArchive(archRo, p.Name ?? "", sRo.DocumentElement, createdUtc);
             var roProp = Doc("<proposal operation='reorder-organizer'><reorderOrganizer categoryId='" + catRo.Id + "' expectedAutoSort='false' targetAutoSort='false' expectedOrder='" + String.Join(",", beforeOrd) + "' targetOrder='" + String.Join(",", targetOrd) + "'/></proposal>").DocumentElement;
-            var roPlan = CitaviWritePlans.Prepare(p, roProp, projectPath, sessionRoot, token, sRo, null, safety);
+            var roPlan = PlanViewCheck.Prepare(p, roProp, projectPath, sessionRoot, token, sRo, null, safety);
             string roHash = CitaviWritePlans.Hash(roPlan.DocumentElement);
             int sc = 0;
             Func<XmlDocument> driftRoSnap = delegate {
@@ -4270,7 +4305,7 @@ class C101ExtendedTests {
             string archSub = Path.Combine(root, "rc7-p1-sub.ctv6archive");
             WriteTestZipArchive(archSub, p.Name ?? "", sSub.DocumentElement, createdUtc);
             var subProp = Doc("<proposal operation='add-subheading'><subheading categoryId='" + catSub.Id + "' title='RC7 Subheading' position='first'/></proposal>").DocumentElement;
-            var subPlan = CitaviWritePlans.Prepare(p, subProp, projectPath, sessionRoot, token, sSub, null, safety);
+            var subPlan = PlanViewCheck.Prepare(p, subProp, projectPath, sessionRoot, token, sSub, null, safety);
             string subHash = CitaviWritePlans.Hash(subPlan.DocumentElement);
             int sc = 0;
             Func<XmlDocument> driftSubSnap = delegate {
@@ -4432,7 +4467,7 @@ class C101ExtendedTests {
 
             var sNow = snapFn();
             var tkProp = Doc("<proposal operation='update-task'><task id='" + tk.Id + "' expectedName='RC8-EL-Task' name='RC8-EL-Task-Done'/></proposal>").DocumentElement;
-            var tkPlan = CitaviWritePlans.Prepare(p, tkProp, projectPath, sessionRoot, token, sNow, null, safety);
+            var tkPlan = PlanViewCheck.Prepare(p, tkProp, projectPath, sessionRoot, token, sNow, null, safety);
             string tkHash = CitaviWritePlans.Hash(tkPlan.DocumentElement);
 
             // (1) Archive with 0 rows in EntityLink (exact RC7-review scenario!)
@@ -4492,7 +4527,7 @@ class C101ExtendedTests {
             string archAs = Path.Combine(root, "rc8-p1-autosort.ctv6archive");
             WriteTestZipArchive(archAs, p.Name ?? "", sAs.DocumentElement, createdUtc);
             var subProp = Doc("<proposal operation='add-subheading'><subheading categoryId='" + catAs.Id + "' title='0-Heading' position='first'/></proposal>").DocumentElement;
-            var subPlan = CitaviWritePlans.Prepare(p, subProp, projectPath, sessionRoot, token, sAs, null, safety);
+            var subPlan = PlanViewCheck.Prepare(p, subProp, projectPath, sessionRoot, token, sAs, null, safety);
             string subHash = CitaviWritePlans.Hash(subPlan.DocumentElement);
             int sc = 0;
             Func<XmlDocument> driftAsSnap = delegate {
@@ -4841,7 +4876,7 @@ class C101ExtendedTests {
 
                 var safety = new CloudWriteSafety(Path.Combine(root, "rc13-p0-style"), p.Key, projectPath, "fixture:rc13-p0-style");
                 var tkProp = Doc("<proposal operation='update-task'><task id='" + tk.Id + "' expectedName='RC13-Style-Task' name='RC13-Style-Task-Done'/></proposal>").DocumentElement;
-                var tkPlan = CitaviWritePlans.Prepare(p, tkProp, projectPath, sessionRoot, token, snapWithB, null, safety);
+                var tkPlan = PlanViewCheck.Prepare(p, tkProp, projectPath, sessionRoot, token, snapWithB, null, safety);
                 string tkHash = CitaviWritePlans.Hash(tkPlan.DocumentElement);
 
                 // (1) Archive from BEFORE style change (no CitationStyleId row) -> REJECTED with 0 native calls!
@@ -4901,7 +4936,7 @@ class C101ExtendedTests {
 
                 // (4) Reverse direction: Snapshot has NO CitationStyleId, archive still has StyleB -> REJECTED with 0 native calls!
                 var safetyEmpty = new CloudWriteSafety(Path.Combine(root, "rc13-p0-style-empty"), p.Key, projectPath, "fixture:rc13-p0-style-empty");
-                var tkPlanEmpty = CitaviWritePlans.Prepare(p, tkProp, projectPath, sessionRoot, token, snapEmpty, null, safetyEmpty);
+                var tkPlanEmpty = PlanViewCheck.Prepare(p, tkProp, projectPath, sessionRoot, token, snapEmpty, null, safetyEmpty);
                 string tkHashEmpty = CitaviWritePlans.Hash(tkPlanEmpty.DocumentElement);
                 nc = 0;
                 RejectWith(delegate {
@@ -4921,7 +4956,7 @@ class C101ExtendedTests {
                         tkPlanEmpty.DocumentElement, DateTime.UtcNow)) { }
                 Check(true, "Archive zero GUID matches omitted snapshot CitationStyleId");
 
-                var zeroPlan = CitaviWritePlans.Prepare(p, tkProp, projectPath, sessionRoot, token, snapZero, null, safetyEmpty);
+                var zeroPlan = PlanViewCheck.Prepare(p, tkProp, projectPath, sessionRoot, token, snapZero, null, safetyEmpty);
                 using (CitaviWritePlans.ArchiveLease(BuildEvidence(p, zeroPlan, projectPath, archNoStyle, createdUtc),
                         zeroPlan.DocumentElement, DateTime.UtcNow)) { }
                 Check(true, "Omitted archive CitationStyleId matches snapshot zero GUID");

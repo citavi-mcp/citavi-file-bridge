@@ -138,6 +138,14 @@ class ChapterTests(unittest.TestCase):
         self.assertEqual(plan['assignments'][0]['paths'], [['Chapter','Part']])
         self.assertTrue(plan['ready_for_review'])
 
+    def test_breaks_tabs_and_hyphens_stay_visible_in_headings(self):
+        heading = p('Erster Teil', 'H1')
+        run = heading.find(W+'r')
+        for name, text in (('br', None), ('t', 'E'), ('noBreakHyphen', None), ('t', 'Discovery'), ('tab', None), ('t', 'Grund'), ('softHyphen', None), ('t', 'lagen')):
+            E.SubElement(run, W+name).text = text
+        plan = self.run_doc([heading, citation()])
+        self.assertEqual(plan['categories'], [['Erster Teil E-Discovery Grundlagen']])
+
     def test_footnote_uses_anchor_location(self):
         first = p('Anchor');E.SubElement(first, W+'footnoteReference').set(W+'id','1')
         notes = E.Element(W+'footnotes');note = E.SubElement(notes, W+'footnote');note.set(W+'id','1');note.append(citation())

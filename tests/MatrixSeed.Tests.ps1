@@ -1,4 +1,9 @@
-param([Parameter(Mandatory)][string]$TestDirectory)
+param([Parameter(Mandatory)][string]$TestDirectory,
+ [ValidateRange(0,15)][int]$ShardIndex=0,[ValidateRange(1,16)][int]$ShardCount=1)
+if($ShardIndex -ge $ShardCount){throw 'ShardIndex must be smaller than ShardCount.'}
+# Every case belongs to exactly one shard. The cases share no state.
+$script:case=0
+function Mine([string[]]$Cases){foreach($c in $Cases){if($script:case++ % $ShardCount -eq $ShardIndex){$c}}}
 $ErrorActionPreference='Stop'
 if(Test-Path -LiteralPath $TestDirectory){throw 'New test directory required.'};[void][IO.Directory]::CreateDirectory($TestDirectory)
 $script:n=0
@@ -63,6 +68,7 @@ function Fixture([string]$name,[string]$mode='normal'){
  $refs=@();if($mode -eq 'not-empty'){$refs+=@{id='00000000-0000-0000-0000-000000000001';title='Existing';person='Other';category=''}}
  [IO.File]::WriteAllText((Join-Path $root 'state.json'),(ConvertTo-Json @{mode=$mode;refs=$refs;categories=@();snapshots=0} -Depth 6));return $root
 }
+if(Mine 'normal'){
 $root=Fixture 'normal';$r=& (Join-Path $root 'Matrix-befuellen.ps1') -ConfirmSyntheticMatrixSeed
 $report=Get-Content -LiteralPath (Join-Path $root 'Matrix-Anlage.json') -Raw|ConvertFrom-Json;$calls=@(Get-Content -LiteralPath (Join-Path $root 'calls.txt'))
 Check ($r.state -ceq 'sdk-seed-completed' -and $r.references -eq 50 -and !$r.remoteVerified) 'fifty-record run completes without remote claim'
@@ -72,15 +78,18 @@ Check (@($calls|Where-Object {$_ -ceq 'save'}).Count -eq 51 -and @($calls|Where-
 Check (@($calls|Where-Object {$_ -ceq 'assign-categories'}).Count -eq 1 -and $report.assignmentRequestId) 'single fifty-title category assignment'
 $before=$calls.Count;$failed=$false;try{$null=& (Join-Path $root 'Matrix-befuellen.ps1') -ConfirmSyntheticMatrixSeed}catch{$failed=$true}
 Check ($failed -and @(Get-Content -LiteralPath (Join-Path $root 'calls.txt')).Count -eq $before) 'existing seed journal forbids rerun before calls'
-foreach($mode in @('deny-writes','old-upload','not-empty','metadata-present','fail-at-2','duplicate-id','session-change','save-not-confirmed','snapshot-mismatch','attached-missing','attached-wrong','verification-missing','verification-wrong','remote-claim','action-wrong','attachment-missing','attachment-hash','attachment-location','attachment-unverified','notes-wrong','notes-missing','author-wrong','category-same-id','category-wrong-name','category-missing-object','extra-assignment')){
+}
+foreach($mode in (Mine @('deny-writes','old-upload','not-empty','metadata-present','fail-at-2','duplicate-id','session-change','save-not-confirmed','snapshot-mismatch','attached-missing','attached-wrong','verification-missing','verification-wrong','remote-claim','action-wrong','attachment-missing','attachment-hash','attachment-location','attachment-unverified','notes-wrong','notes-missing','author-wrong','category-same-id','category-wrong-name','category-missing-object','extra-assignment'))){
  $root=Fixture $mode $mode;$failed=$false;try{$null=& (Join-Path $root 'Matrix-befuellen.ps1') -ConfirmSyntheticMatrixSeed}catch{$failed=$true}
  $report=Get-Content -LiteralPath (Join-Path $root 'Matrix-Anlage.json') -Raw|ConvertFrom-Json
  Check ($failed -and $report.state -ceq 'stopped-or-unknown') ($mode+' stops and keeps evidence')
  if($mode -eq 'fail-at-2'){$calls=@(Get-Content -LiteralPath (Join-Path $root 'calls.txt'));Check (@($report.records).Count -eq 1 -and $report.pendingRecord -and @($calls|Where-Object {$_ -ceq 'import-record'}).Count -eq 2) 'unknown second import neither retried nor undone'}
 }
+if(Mine 'input-guards'){
 $root=Fixture 'confirm';$failed=$false;try{$null=& (Join-Path $root 'Matrix-befuellen.ps1')}catch{$failed=$true}
 Check ($failed -and !(Test-Path -LiteralPath (Join-Path $root 'calls.txt'))) 'explicit confirmation required before client invocation'
 $root=Fixture 'hash';[IO.File]::AppendAllText((Join-Path $root 'Fixture\record-001.xml'),' ');$failed=$false;try{$null=& (Join-Path $root 'Matrix-befuellen.ps1') -ConfirmSyntheticMatrixSeed}catch{$failed=$true}
 Check ($failed -and !(Test-Path -LiteralPath (Join-Path $root 'calls.txt'))) 'changed input hash rejected before any client call'
 $root=Fixture 'duplicate-paths';$file=Join-Path $root 'Fixture\category-paths.xml';[xml]$doc=[IO.File]::ReadAllText($file);$rows=@($doc.SelectNodes('/paths/path'));for($i=1;$i -lt 3;$i++){while($rows[$i].HasChildNodes){[void]$rows[$i].RemoveChild($rows[$i].FirstChild)};foreach($child in $rows[0].ChildNodes){[void]$rows[$i].AppendChild($child.CloneNode($true))}};$doc.Save($file);$manifestFile=Join-Path $root 'Fixture\matrix-manifest.json';$manifest=ConvertFrom-Json ([IO.File]::ReadAllText($manifestFile));$manifest.categoryPaths.sha256=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant();[IO.File]::WriteAllText($manifestFile,(ConvertTo-Json $manifest -Depth 7));$failed=$false;try{$null=& (Join-Path $root 'Matrix-befuellen.ps1') -ConfirmSyntheticMatrixSeed}catch{$failed=$true};Check ($failed -and !(Test-Path -LiteralPath (Join-Path $root 'calls.txt'))) 'identical category paths rejected even with valid updated manifest hash'
+}
 'RESULT '+$script:n+' matrix seed checks passed; fake file client only'

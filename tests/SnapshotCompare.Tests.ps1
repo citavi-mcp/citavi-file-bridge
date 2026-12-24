@@ -49,6 +49,8 @@ $r=& $tool -Before $before -After $before -BeforeArchive $z1 -AfterArchive $z4 -
 Check (!$r.control.attachmentBytesEqual -and !$r.control.expectedAttachmentCountMatched) 'missing attachment detected with count mismatch'
 $r=& $tool -Before $before -After $before -BeforeArchive $z1 -AfterArchive $z2 -ExpectedAttachments 3
 Check ($r.control.attachmentBytesEqual -and !$r.control.expectedAttachmentCountMatched) 'equal archives do not satisfy incorrect required attachment count'
+$r=& $tool -Before $before -After $before -BeforeArchive $z1 -AfterArchive $z2
+Check ($r.control.attachmentBytesEqual -and $null -eq $r.control.expectedAttachmentCountMatched) 'without an expected count no match is claimed'
 $failed=$false;try{$null=& $tool -Before $before -After $before -BeforeArchive $z1}catch{$failed=$true};Check $failed 'one-sided archive comparison rejected'
 $failed=$false;try{$null=& $tool -Before $before -After $before -ExpectedAttachments 3}catch{$failed=$true};Check $failed 'attachment count cannot be asserted without inspecting archives'
 function PairArchive([string]$name,[string]$prefix,[bool]$swapped=$false){

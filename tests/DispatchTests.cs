@@ -53,7 +53,7 @@ public class DispatchTests {
   if(Directory.GetFiles(session,batchId+".duplicate.*.xml").Length!=1)throw new Exception("Replay missing");Pass("replayed command retained as explicit duplicate evidence");
   string duplicateReceipt=Directory.GetFiles(session,"*.duplicate-result.xml").Single();var receipt=CitaviMacro.LoadXml(duplicateReceipt).DocumentElement;
   if(receipt.GetAttribute("outcome")!="not-executed-duplicate"||receipt.GetAttribute("requestId")!=batchId)throw new Exception("Missing explicit nonexecution receipt");Pass("duplicate quarantine has separate unambiguous nonexecution receipt");
-  var attemptDuplicate=Command("status");attemptDuplicate.SetAttribute("requestId",batchId);string attemptId=Guid.NewGuid().ToString("N");attemptDuplicate.SetAttribute("attemptId",attemptId);string attemptPath=RequestPath(attemptDuplicate);CitaviMacro.AtomicSave(attemptDuplicate.OwnerDocument,attemptPath);
+  var attemptDuplicate=Command("apply-batch");attemptDuplicate.SetAttribute("requestId",batchId);string attemptId=Guid.NewGuid().ToString("N");attemptDuplicate.SetAttribute("attemptId",attemptId);string attemptPath=RequestPath(attemptDuplicate);CitaviMacro.AtomicSave(attemptDuplicate.OwnerDocument,attemptPath);
   bool dupCb=false,dupSucceeded=true;string dupOp=null;
   CitaviMacro.ProcessRequestCoreAsync(project,attemptPath,session,token,key,projectPath,true,delegate{},delegate{return Task.FromResult(true);},sources,attachments,null,null,false,false,false,delegate(string op,bool ok){dupCb=true;dupOp=op;dupSucceeded=ok;}).GetAwaiter().GetResult();
   receipt=CitaviMacro.LoadXml(Path.Combine(session,attemptId+".duplicate-result.xml")).DocumentElement;

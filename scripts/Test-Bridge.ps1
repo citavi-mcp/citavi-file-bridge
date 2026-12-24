@@ -1,6 +1,9 @@
 ﻿[CmdletBinding()]
-param([string]$CitaviBin,[string]$TestRoot,[switch]$C5Only,[switch]$Parallel,[int]$MaxWorkers=6,[int]$PlanShards=6)
+param([string]$CitaviBin,[string]$TestRoot,[switch]$C5Only,[switch]$Parallel,[int]$MaxWorkers,[int]$PlanShards)
 $ErrorActionPreference='Stop'
+# Most suites wait for the disk or for real deadlines, so one process per logical core keeps the machine responsive.
+if(!$MaxWorkers){$MaxWorkers=[Math]::Max(2,[Math]::Min(16,[Environment]::ProcessorCount))}
+if(!$PlanShards){$PlanShards=12}
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if($TestRoot){$testRoot=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TestRoot)}
 elseif($C5Only){$testRoot=Join-Path $repo ('build\'+[guid]::NewGuid().ToString('N').Substring(0,8))}
@@ -12,8 +15,8 @@ if(Test-Path -LiteralPath $testRoot){throw 'TestRoot muss neu sein.'}
 [void][IO.Directory]::CreateDirectory($testRoot)
 
 function Invoke-ParallelPsJobs {
- param([Parameter(Mandatory)][object[]]$Jobs,[Parameter(Mandatory)][string]$LogDir,[int]$Workers=6)
- $Workers=[Math]::Max(1,[Math]::Min(12,$Workers))
+ param([Parameter(Mandatory)][object[]]$Jobs,[Parameter(Mandatory)][string]$LogDir,[int]$Workers)
+ $Workers=[Math]::Max(1,[Math]::Min(16,$Workers))
  [void][IO.Directory]::CreateDirectory($LogDir)
  $queue=[System.Collections.Queue]::new()
  foreach($j in $Jobs){$queue.Enqueue($j)}
@@ -46,13 +49,19 @@ function Invoke-ParallelPsJobs {
  return $completed|Sort-Object Order
 }
 
-$workers=[Math]::Max(1,[Math]::Min(12,$MaxWorkers))
+$workers=[Math]::Max(1,[Math]::Min(16,$MaxWorkers))
 $shards=1
 if($Parallel){
- $shards=[Math]::Max(1,[Math]::Min(12,$PlanShards))
+ $shards=[Math]::Max(1,[Math]::Min(16,$PlanShards))
  if(!$PSBoundParameters.ContainsKey('PlanShards')){$shards=[Math]::Min($shards,$workers)}
 }
 $jobs=[System.Collections.Generic.List[object]]::new()
+# Suites of independent cases. In a parallel run each shard reports its own number of checks, the runner adds them up.
+$shardedSuites=[ordered]@{
+ G4TerminalCompletion=@{Shards=8;Folder='tc';Result='terminal completion checks passed; all adapter and process functions inert'}
+ G4Worker=@{Shards=4;Folder='gw';Result='prewarm checks passed; emitted scripts executed with inert functions only'}
+ MatrixSeed=@{Shards=4;Folder='ms';Result='matrix seed checks passed; fake file client only'}
+}
 $binArgs=@()
 if($CitaviBin){$binArgs=@('-CitaviBin',$CitaviBin)}
 
@@ -86,15 +95,15 @@ Add-ScriptTest 'BridgeWindow' ''
 if(!$C5Only){
  if($Parallel -and $workers -gt 1){
   # The watchdog cases wait for real deadlines. Overlap independent cases without shortening those deadlines.
-  $terminalShards=[Math]::Min(3,$workers)
-  for($s=0;$s -lt $terminalShards;$s++){
-   $name='G4TerminalCompletion-S'+$s
-   Add-TestJob $name (Join-Path $repo 'tests\G4TerminalCompletion.Tests.ps1') @('-TestDirectory',(Join-Path $testRoot $name),'-ShardIndex',$s,'-ShardCount',$terminalShards)
+  foreach($suite in $shardedSuites.GetEnumerator()){
+   $count=[Math]::Min($suite.Value.Shards,$workers)
+   for($s=0;$s -lt $count;$s++){
+    $name=$suite.Key+'-S'+$s
+    Add-TestJob $name (Join-Path $repo ('tests\'+$suite.Key+'.Tests.ps1')) @('-TestDirectory',(Join-Path $testRoot ($suite.Value.Folder+$s)),'-ShardIndex',$s,'-ShardCount',$count)
+   }
   }
- }else{Add-ScriptTest 'G4TerminalCompletion' 'G4TerminalCompletion'}
- Add-ScriptTest 'G4Worker' 'G4Worker'
+ }else{foreach($suite in $shardedSuites.GetEnumerator()){Add-ScriptTest $suite.Key $suite.Value.Folder}}
  Add-ScriptTest 'G4Session' 'G4Session'
- Add-ScriptTest 'MatrixSeed' 'ms'
 }
 $workflowGroups=@('Completion','RestartMismatch','Guards')
 if($Parallel -and $workers -gt 1){
@@ -111,10 +120,7 @@ if($shards -gt 1){
  & powershell.exe -NoProfile -File $sdkRunner -Main C5PlanTests -Macro $fixture.Macro -OutputDirectory $planBin -CompileOnly @binArgs
  if($LASTEXITCODE -ne 0){throw 'Kompilierung von C5PlanTests fehlgeschlagen.'}
  $planExe=Join-Path $planBin 'C5PlanTests.exe'
- $shardOrder=0..($shards-1)
- # Retain the established reporting order for six shards.
- if($shards -eq 6){$shardOrder=0,4,3,2,1,5}
- foreach($s in $shardOrder){
+ foreach($s in 0..($shards-1)){
   $name='C5PlanTests-S'+$s
   $arguments=@('-Main','C5PlanTests','-Macro',$fixture.Macro,'-OutputDirectory',(Join-Path $planRoot $name),'-CompiledExe',$planExe,'-ExtraArgs',"shard:$s/$shards")+$binArgs
   Add-TestJob $name $sdkRunner $arguments
@@ -123,6 +129,7 @@ if($shards -gt 1){
  Add-SdkTest 'C5PlanTests'
 }
 Add-SdkTest 'C101ExtendedTests'
+Add-SdkTest 'ReviewTests'
 foreach($name in 'C5OriginalMode','C5ArchiveProof','C5Start','C5MatrixPreparation','C5PlanClient','C101CloudBlock'){
  Add-ScriptTest $name $name
 }
@@ -155,48 +162,43 @@ if(!$C5Only){
 }
 
 if($Parallel){
- $scheduled=$jobs.ToArray()
- if($C5Only -and $shards -eq 6){
-  # Start the longest SDK and workflow jobs first. Small suites fill gaps
-  # at the end. Keep the original Order for the consolidated report.
-  $priority=@('C5PlanTests-S0','C5PlanTests-S1','C5PlanTests-S3','C101ExtendedTests',
-              'C5MatrixWorkflow-Completion','C5PlanTests-S4','C5MatrixWorkflow-Guards',
-              'C5MatrixWorkflow-RestartMismatch','C5PlanTests-S2','C5OriginalMode','C5PlanTests-S5')
-  $scheduled=$scheduled | Sort-Object @{
-   Expression={
-    $rank=[array]::IndexOf($priority,$_.Name)
-    if($rank -lt 0){$priority.Length}else{$rank}
-   }
-  },Order
- }
+ # Longest suites first, small ones fill the gaps at the end. This changes the start order only, the report keeps the original one.
+ $longest='G4Session','G4FaultControl','G4Worker*','MatrixSeed*','C101ExtendedTests','C5PlanTests-*','G4TerminalCompletion-*','C5MatrixWorkflow-*',
+          'CloudAttachmentPrototype','ImportRun','C5OriginalMode','Compilation','ClientProtocol','DispatchProtocol'
+ $scheduled=$jobs | Sort-Object @{Expression={
+  $name=$_.Name;$rank=0
+  while($rank -lt $longest.Count -and $name -notlike $longest[$rank]){$rank++}
+  $rank
+ }},Order
  $done=Invoke-ParallelPsJobs -Jobs $scheduled -LogDir (Join-Path $testRoot '_parallel_logs') -Workers $workers
  $planChecks=0
  $workflowChecks=0
- $terminalChecks=0
+ $shardChecks=@{}
  $failures=@()
  foreach($r in $done){
   Write-Verbose ('{0}: {1:N1} s' -f $r.Name,$r.Seconds)
   $isPlanShard=$r.Name -like 'C5PlanTests-S*'
   $isWorkflowGroup=$r.Name -like 'C5MatrixWorkflow-*'
-  $isTerminalShard=$r.Name -like 'G4TerminalCompletion-S*'
+  $sharded=$shardedSuites[($r.Name -replace '-S\d+$','')];$isSuiteShard=$sharded -and $r.Name -match '-S\d+$'
   $summaries=0
   foreach($line in (Get-Content -LiteralPath $r.OutLog)){
+   if($isPlanShard -and $line -match '^GROUP '){Write-Verbose $line;continue}
    if($isPlanShard -and $line -match '^C5 PLAN CHECKS=(\d+)$'){
     $planChecks+=[int]$Matches[1];$summaries++
    }elseif($isWorkflowGroup -and $line -match '^RESULT (\d+) C5 workflow checks;'){
     $workflowChecks+=[int]$Matches[1];$summaries++
-   }elseif($isTerminalShard -and $line -match '^RESULT (\d+) terminal completion checks passed;'){
-    $terminalChecks+=[int]$Matches[1];$summaries++
+   }elseif($isSuiteShard -and $line -match ('^RESULT (\d+) '+[regex]::Escape($sharded.Result)+'$')){
+    $shardChecks[$sharded.Folder]+=[int]$Matches[1];$summaries++
    }else{$line}
   }
   Get-Content -LiteralPath $r.ErrLog
   if($r.ExitCode -ne 0){$failures+=($r.Name+' (Exit '+$r.ExitCode+')')}
-  elseif(($isPlanShard -or $isWorkflowGroup -or $isTerminalShard) -and $summaries -ne 1){$failures+=($r.Name+' (Ergebniszeile fehlt oder ist mehrdeutig)')}
+  elseif(($isPlanShard -or $isWorkflowGroup -or $isSuiteShard) -and $summaries -ne 1){$failures+=($r.Name+' (Ergebniszeile fehlt oder ist mehrdeutig)')}
  }
  if($failures.Count){throw ('Offline-Pruefung fehlgeschlagen: '+($failures -join ', '))}
  if($shards -gt 1){"C5 PLAN CHECKS=$planChecks"}
  if($workers -gt 1){"RESULT $workflowChecks C5 workflow checks; explicit fake file endpoints only, no live Citavi"}
- if($terminalShards){"RESULT $terminalChecks terminal completion checks passed; all adapter and process functions inert"}
+ foreach($suite in $shardedSuites.Values){if($shardChecks.ContainsKey($suite.Folder)){"RESULT $($shardChecks[$suite.Folder]) $($suite.Result)"}}
 }else{
  foreach($job in $jobs){
   $arguments=$job.Args

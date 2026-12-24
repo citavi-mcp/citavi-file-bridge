@@ -456,7 +456,7 @@ function Wait-G4Disabled([hashtable]$Frame,[string]$FaultId,[guid]$AdapterGuid,$
   if(Test-Path -LiteralPath $failure){$failed=Read-G4Json $failure 65536;throw ('Stoerung nicht ausgefuehrt: '+$failed.error)}
   if(Test-Path -LiteralPath $events){
    if((Get-Item -LiteralPath $events).Length -gt 65536){throw 'Netzbeleg zu gross.'}
-   $text=[IO.File]::ReadAllText($events);$lines=$text -split "`n";foreach($line in @($lines|Select-Object -SkipLast 1)){
+   $text=Read-G4SharedText $events 65536;$lines=$text -split "`n";foreach($line in @($lines|Select-Object -SkipLast 1)){
     if(!$line.Trim()){continue};$e=ConvertFrom-Json $line
     if($e.event -ceq 'disabled' -and $e.faultId -ceq $FaultId -and [guid]$e.adapterGuid -eq $AdapterGuid -and $e.projectPath -ceq $Frame.projectPath -and $e.session -ceq $Frame.session -and ((Get-G4Now)-(G4-Utc $e.utc)).TotalSeconds -ge 0 -and ((Get-G4Now)-(G4-Utc $e.utc)).TotalSeconds -le 10){return $e}
    }
@@ -464,7 +464,7 @@ function Wait-G4Disabled([hashtable]$Frame,[string]$FaultId,[guid]$AdapterGuid,$
  };Cancel-G4Fault $Frame $FaultId;throw 'disabled-wait-timeout: Abbruch quittieren und Recovery klaeren, bevor weiterer Auftrag erlaubt ist.'
 }
 function Find-G4OwnedCommand([hashtable]$Frame,[string]$Marker,[string]$Operation){
- $matches=@();$files=@(Get-ChildItem -LiteralPath $Frame.folder -File|Where-Object {$_.Name -cmatch '\A[a-f0-9]{32}\.(?:request|claimed)\.xml\z'})
+ $ownCommands=@();$files=@(Get-ChildItem -LiteralPath $Frame.folder -File|Where-Object {$_.Name -cmatch '\A[a-f0-9]{32}\.(?:request|claimed)\.xml\z'})
  if($files.Count -gt 10000){throw 'Zu viele Auftragsdateien.'}
  foreach($file in $files){
   $effectivePath=$file.FullName
@@ -481,12 +481,12 @@ function Find-G4OwnedCommand([hashtable]$Frame,[string]$Marker,[string]$Operatio
   $owned=$false
   if($Operation -ceq 'import-record'){$title=$command.SelectSingleNode('record/field[@name="Title"]');$owned=$title -and $title.InnerText -ceq $Marker}
   elseif($Operation -ceq 'apply-batch'){$values=@($command.SelectNodes('change/value'));$owned=$values.Count -gt 0 -and @($values|Where-Object {$_.InnerText -cne $Marker}).Count -eq 0}
-  if($owned){$id=$command.GetAttribute('requestId');if($id -cnotmatch '\A[a-f0-9]{32}\z' -or !$file.Name.StartsWith($id+'.',[StringComparison]::Ordinal)){throw 'Eigene Anfrageidentitaet ungueltig.'};$matches+=@{id=$id;claimed=$effectivePath.EndsWith('.claimed.xml',[StringComparison]::Ordinal);command=$command}}
+  if($owned){$id=$command.GetAttribute('requestId');if($id -cnotmatch '\A[a-f0-9]{32}\z' -or !$file.Name.StartsWith($id+'.',[StringComparison]::Ordinal)){throw 'Eigene Anfrageidentitaet ungueltig.'};$ownCommands+=@{id=$id;claimed=$effectivePath.EndsWith('.claimed.xml',[StringComparison]::Ordinal);command=$command}}
  }
- $groups=@($matches|Group-Object id)
+ $groups=@($ownCommands|Group-Object {$_.id})
  if($groups.Count -gt 1){throw 'Mehrere eigene Auftraege; nichts wiederholen.'}
  if(!$groups.Count){return $null}
- return @($groups[0].Group|Sort-Object claimed -Descending)[0]
+ return @($groups[0].Group|Sort-Object {$_.claimed} -Descending)[0]
 }
 function Get-G4Trigger([hashtable]$Frame,[string]$Marker,[string]$Kind){
  $operation=if($Kind -ceq 'batch'){'apply-batch'}else{'import-record'};$own=Find-G4OwnedCommand $Frame $Marker $operation

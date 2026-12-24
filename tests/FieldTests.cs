@@ -121,6 +121,13 @@ public class FieldTests {
   Eq(driftJournal.SelectSingleNode("change[@field='Title']").Attributes["rollback"].Value,"verified");
   Eq(driftJournal.SelectSingleNode("change[@field='Year']").Attributes["rollback"].Value,"not-mutated");
   Pass("P1-5 pre-Set drift preserves drifted second field and verifies rollback of first field");
+  Eq(r.ShortTitle,r.BuildAutoShortTitle());Eq(r.ShortTitleUpdateType.ToString(),"Automatic");
+  Pass("N15 the automatic short title follows the restored title and the foreign year");
+  // N15: a short title that is neither the written nor the calculated one stays untouched.
+  r.Title="N15-Before";r.Year="2021";string n15Path=Path.Combine(dir,"n15-foreign-short.xml");
+  Reject(delegate{CitaviMacro.ApplyBatchCore(p,Batch(r,"Title","N15-Before","N15-Step1","Year","2021","2027"),d.CreateElement("result"),true,n15Path,delegate(int idx){if(idx==1){r.Year="2099";r.ShortTitle="N15-Foreign";}});},"N15 foreign short title");
+  Eq(CitaviMacro.LoadXml(n15Path).DocumentElement.GetAttribute("state"),"rollback-failed");Eq(r.ShortTitle,"N15-Foreign");
+  Pass("N15 foreign short title is not overwritten");
   // P1-C: Foreign third value directly on first readback after Set(...) is NEVER overwritten by rollback (preserved with foreign-value-preserved / rollback-failed).
   r.Title="P1C-Before";
   string p1cPath=Path.Combine(dir,"p1c-first-readback-foreign.xml");
