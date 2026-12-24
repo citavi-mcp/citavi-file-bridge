@@ -2,11 +2,11 @@
 
 > **Inoffizielle Erweiterung** · Citavi Bridge ist ein unabhängiges Projekt ohne Partnerschaft, offizielle Unterstützung oder Empfehlung durch Lumivero, den Hersteller von Citavi.
 
-## Aktueller Stand 1.2.0
+## Aktueller Stand 1.3.0
 
 Öffne dein Projekt in Citavi 7.5 für Windows und wähle **Extras → Citavi Bridge verbinden…**. Prüfe Projektnamen, Modus und Lesetest im [Brückenfenster](README.md#zugriff-in-citavi-steuern). Bei einer neuen Verbindung sind PDF-Inhalte und Schreiben zunächst gesperrt.
 
-[Einrichten oder aktualisieren](https://github.com/citavi-mcp/citavi-bridge-mcp/blob/main/docs/KI-EINRICHTUNG.md) · [Alle 86 Werkzeuge](https://github.com/citavi-mcp/citavi-bridge-mcp/blob/main/docs/WERKZEUGE.md) · [Aktuelle Pakete](https://github.com/citavi-mcp/citavi-bridge-mcp/releases/latest)
+[Einrichten oder aktualisieren](https://github.com/citavi-mcp/citavi-bridge-mcp/blob/main/docs/KI-EINRICHTUNG.md) · [Alle Werkzeuge](https://github.com/citavi-mcp/citavi-bridge-mcp/blob/main/docs/WERKZEUGE.md) · [Aktuelle Pakete](https://github.com/citavi-mcp/citavi-bridge-mcp/releases/latest)
 
 Beim Neustart zählt die Zuordnung eines Beitrags zu seinem Elternwerk. Die Reihenfolge der Beiträge und der Titel in Importgruppen ist unerheblich. Bei Personenrollen, Verlagen, Schlagwörtern und Kategorien bleibt die Reihenfolge geschützt. Bei einer Änderung zeigt der Vergleich die betroffene ID mit dem vorherigen und dem neuen Stand.
 

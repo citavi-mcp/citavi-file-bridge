@@ -1599,11 +1599,12 @@ class C5PlanTests {
   // The open plan stays protected while its Citavi process still runs, also in a new bridge window.
   foreach(bool newWindow in new[]{false,true}){
    var f=new Fixture();N3Restart(f,"1:start:first");var plan=f.Plan();f.Apply(plan);f.AfterExport=Difference;
-   if(newWindow)N3Restart(f,"1:start:second");
+   Check(f.Safety.PendingPlanHash==CitaviWritePlans.Hash(plan.DocumentElement),"1.3.0 the open plan can be saved and has a name");
+   if(newWindow){N3Restart(f,"1:start:second");Check(f.Safety.SavePending&&f.Safety.PendingPlanHash=="","1.3.0 no plan to save before the comparison");}
    RejectWith(delegate{f.Safety.Compare(f.Snapshot());},"PLANABWEICHUNG","N3 difference in the running process, new window="+newWindow);
    RejectWith(delegate{Rebaseline(f);},"Neuabgleich nur nach","N3 open plan is not replaced in the running process, new window="+newWindow);
-   f.AfterExport=null;f.Safety.Compare(f.Snapshot());f.Save(CitaviWritePlans.Hash(plan.DocumentElement));
-   Check(f.Saves==1,"N3 open plan can still be saved, new window="+newWindow);
+   f.AfterExport=null;f.Safety.Compare(f.Snapshot());f.Save(f.Safety.PendingPlanHash);
+   Check(f.Saves==1&&f.Safety.PendingPlanHash=="","N3 open plan can still be saved, new window="+newWindow);
   }
   // After a failed save the changes are still only in memory. A matching comparison in the same process proves nothing about the file.
   foreach(bool newWindow in new[]{false,true}){
@@ -1611,6 +1612,8 @@ class C5PlanTests {
    Reject(delegate{f.Save(CitaviWritePlans.Hash(plan.DocumentElement));},"N3 save fails in the running process");f.FailSave=false;
    if(newWindow)N3Restart(f,"1:start:second");
    Message(delegate{f.Safety.Compare(f.Snapshot());});
+   Check(f.Safety.PendingPlanHash=="","1.3.0 a plan whose save failed cannot be saved again, new window="+newWindow);
+   Reject(delegate{f.Save(CitaviWritePlans.Hash(plan.DocumentElement));},"1.3.0 the bridge refuses the second save, new window="+newWindow);
    Check(f.Safety.SavePending,"N3 a comparison does not settle a failed save in the running process, new window="+newWindow);
    RejectWith(delegate{f.Apply(f.Plan(f.Proposal("Year","2021")));},"","N3 no new plan after a failed save in the running process, new window="+newWindow);
    RejectWith(delegate{Rebaseline(f);},"Neuabgleich nur nach","N3 no new baseline after a failed save in the running process, new window="+newWindow);
@@ -1625,7 +1628,7 @@ class C5PlanTests {
   Check(Go(import,"<proposal operation='import-record'><record type='Book' metadataOnly='true'><field name='Title'>N3 import</field></record></proposal>",false).GetAttribute("ok")=="true","N3 import applied");
   import.P.References.Remove(import.P.References.First(x=>x.Title=="N3 import"));N3Restart(import,"2:start:second");
   RejectWith(delegate{import.Safety.Compare(import.Snapshot());},"PLANABWEICHUNG","N3 lost import is reported");
-  Check(import.Safety.PermanentSaveBlocked,"N3 lost import keeps the permanent lock");
+  Check(import.Safety.PermanentSaveBlocked&&import.Safety.PendingPlanHash=="","N3 lost import keeps the permanent lock and names no plan to save");
  }
  // N4 and N5: the undo of an import keeps what was attached later and ignores a mere modification stamp.
  static void N4N5ImportUndo(){
@@ -1952,6 +1955,22 @@ class C5PlanTests {
   var f=new Fixture();
   Answering(v=>false,delegate{
    Check(Send(f,"status",null,null).GetAttribute("confirmation")=="off","R1 the status names the setting");
+   var q=new Fixture();var open=Go(q,Change(q,"Title","Open").OuterXml,false);var status=Send(q,"status",null,null);
+   Check(open.GetAttribute("ok")=="true"&&status.GetAttribute("savePending")=="true"&&status.GetAttribute("savePendingPlan")==open.GetAttribute("planSha256")&&open.GetAttribute("planSha256").Length==64,"1.3.0 the status names the plan that is not saved "+status.OuterXml);
+   Check(Send(q,"save",null,status.GetAttribute("savePendingPlan")).GetAttribute("ok")=="true"&&Send(q,"status",null,null).GetAttribute("savePendingPlan")=="","1.3.0 after the save no plan is open");
+   // The first plan lacks an archive. The refused plan stays usable, and its evidence also covers the next plans for a day.
+   var g=new Fixture();Func<string,XmlElement> prepare=title=>Send(g,"prepare-write-plan",Doc(Change(g,"Title",title).OuterXml).DocumentElement,null);
+   Func<XmlElement,bool,XmlElement> apply=delegate(XmlElement p,bool proof){var plan=CitaviMacro.LoadXml(p.GetAttribute("planFile"));var both=Doc("<bundle/>").DocumentElement;both.AppendChild(CitaviWritePlans.CopyElement(both.OwnerDocument,plan.DocumentElement));if(proof)both.AppendChild(both.OwnerDocument.ImportNode(g.Evidence(plan),true));return Send(g,"apply-write-plan",both,p.GetAttribute("planSha256"));};
+   var first=prepare("First");var refused=apply(first,false);
+   Check(refused.GetAttribute("ok")=="false"&&refused.OuterXml.Contains("Archivbeleg fehlt")&&g.R.Title=="Before","1.3.0 no plan without an archive "+refused.OuterXml);
+   refused=apply(first,true);Check(refused.GetAttribute("ok")=="true"&&g.R.Title=="First"&&Send(g,"save",null,first.GetAttribute("planSha256")).GetAttribute("ok")=="true","1.3.0 the same plan runs with an archive "+refused.OuterXml);
+   refused=apply(prepare("Second"),false);Check(refused.GetAttribute("ok")=="true"&&g.R.Title=="Second","1.3.0 the archive also covers the next plan "+refused.OuterXml);
+   var clock=CitaviWritePlans.UtcNow;
+   try{
+    Check(Send(g,"save",null,Send(g,"status",null,null).GetAttribute("savePendingPlan")).GetAttribute("ok")=="true","1.3.0 the next plan is saved");
+    CitaviWritePlans.UtcNow=delegate{return DateTime.UtcNow.AddHours(25);};refused=apply(prepare("Late"),false);
+    Check(refused.GetAttribute("ok")=="false"&&refused.OuterXml.Contains("Archivbeleg fehlt")&&g.R.Title=="Second","1.3.0 after a day the archive is needed again "+refused.OuterXml);
+   }finally{CitaviWritePlans.UtcNow=clock;}
    var r=Go(f,Change(f,"Title","Changed").OuterXml);Check(quiet(r)&&f.R.Title=="Changed","R1 no question without the option "+r.OuterXml);
    f.R.Title="By hand";r=RebaselineOrder(f);Check(quiet(r),"R1 a new comparison asks nothing without the option "+r.OuterXml);
    r=ImportNext(f,Import("One"),Import("Two"));Check(quiet(r)&&answer.Pending,"R1 a batch keeps the permission "+r.OuterXml);

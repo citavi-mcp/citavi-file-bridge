@@ -10,7 +10,7 @@
 
 ## Optionaler Fenstermodus für das Add-on
 
-In 1.2.0 startet **Extras → Citavi Bridge verbinden…** wie bisher mit gesperrtem Hauptfenster. Wer beim Klick die Umschalttaste hält, kann im Bestätigungsdialog einmalig den Testmodus starten. Probiere das zuerst mit einem entbehrlichen Projekt aus. Beim Schreiben sind die Citavi-Fenster gesperrt. Bestehende Pläne nach manuellen Änderungen verwerfen und neu vorbereiten. Beim Schliessen der Verbindung endet die Auswahl. Das Makro bleibt modal.
+In 1.3.0 startet **Extras → Citavi Bridge verbinden…** wie bisher mit gesperrtem Hauptfenster. Wer beim Klick die Umschalttaste hält, kann im Bestätigungsdialog einmalig den Testmodus starten. Probiere das zuerst mit einem entbehrlichen Projekt aus. Beim Schreiben sind die Citavi-Fenster gesperrt. Bestehende Pläne nach manuellen Änderungen verwerfen und neu vorbereiten. Beim Schliessen der Verbindung endet die Auswahl. Das Makro bleibt modal.
 
 ## Lokales Projekt oder Cloud-Projekt?
 
@@ -24,7 +24,7 @@ Lokale Schreibpläne binden Projektdatei, Namen und Projektschlüssel. Eine aktu
 
 **Schreibfreigabe** startet immer auf **Nein**. **Bis zum Speichern** gilt für einen geprüften Vorgang bis zum Speichern oder Neuabgleich. **Ganze Sitzung** erlaubt mehrere Vorgänge bis zum Schliessen. Bei einem Fehler kann die Brücke die Freigabe früher zurücksetzen und nennt den Grund. Bei **PDF-Inhalte** kannst du jederzeit zwischen Aufträgen **Freigeben** oder **Ausschalten** wählen. Die zusätzliche Offline-Freigabe bleibt freiwillig und endet nach spätestens 24 Stunden.
 
-Die Schreibfreigabe allein ändert nichts. Die KI bereitet einen geprüften Plan vor und führt ihn dann ohne weitere Rückfrage aus. Mit dem Häkchen **Jede Änderung einzeln bestätigen** zeigt das Fenster vorher den ganzen Plan mit alten und neuen Werten und wartet auf deinen Klick auf **Anwenden**. Ohne Antwort innert zwei Minuten, mit **Abbrechen** oder mit **Esc** bleibt das Projekt unverändert, und die Schreibfreigabe steht wieder auf **Nein**. Bis zu zehn Importe können gemeinsam erscheinen und brauchen dann nur eine Antwort. Das Häkchen ist am Anfang aus, und das Fenster merkt sich deine Wahl. Vor dem Löschen eines Anhangs, dem Aufheben einer Speichersperre und dem Schreiben mit einer ungeprüften Citavi-Version fragt das Fenster immer.
+Die Schreibfreigabe allein ändert nichts. Die KI bereitet einen geprüften Plan vor und führt ihn dann ohne weitere Rückfrage aus. Änderungen erledigt sie in einem Schritt und nennt danach die alten Feldwerte. Mit dem Häkchen **Jede Änderung einzeln bestätigen** zeigt das Fenster vorher den ganzen Plan mit alten und neuen Werten und wartet auf deinen Klick auf **Anwenden**. Ohne Antwort innert zwei Minuten, mit **Abbrechen** oder mit **Esc** bleibt das Projekt unverändert, und die Schreibfreigabe steht wieder auf **Nein**. Bis zu zehn Importe können gemeinsam erscheinen und brauchen dann nur eine Antwort. Das Häkchen ist am Anfang aus, und das Fenster merkt sich deine Wahl. Vor dem Löschen eines Anhangs, dem Aufheben einer Speichersperre und dem Schreiben mit einer ungeprüften Citavi-Version fragt das Fenster immer.
 
 ![Brückenfenster mit einem Beispielprojekt und ausgeschalteter PDF- und Schreibfreigabe](docs/brueckenfenster.png)
 
@@ -49,7 +49,7 @@ Nenne die Versionen von Citavi und der Brücke, die Startvariante, den Modus und
 
 ## Für Entwicklerinnen und Entwickler
 
-Der Quellstand 1.2.0 verwendet das Planformat `10.1-rc15`. Die acht Quellmodule stehen in [src/core-version.json](src/core-version.json). Das [MCP-Repository](https://github.com/citavi-mcp/citavi-bridge-mcp) bindet die Brücke über Tag, Commit und SHA-256 ein. Es enthält Adapter, Installer, Paketgenerator und Installationsanleitungen.
+Der Quellstand 1.3.0 verwendet das Planformat `10.1-rc15`. Die acht Quellmodule stehen in [src/core-version.json](src/core-version.json). Das [MCP-Repository](https://github.com/citavi-mcp/citavi-bridge-mcp) bindet die Brücke über Tag, Commit und SHA-256 ein. Es enthält Adapter, Installer, Paketgenerator und Installationsanleitungen.
 
 Für die synthetischen Tests sind eine lokale Citavi-7-Installation und Windows PowerShell 5.1 erforderlich. Verwende einen kurzen, neuen temporären Testpfad.
 
@@ -72,4 +72,4 @@ Die gemeinsame Übergabe steht im zugehörigen MCP-Repository in der Datei docs/
 
 ## Zeitschriften, Dokumententypen und Personen
 
-Zeitschriften lassen sich ohne Titel anlegen oder in Gruppen bis 25 Einträgen bearbeiten. Für die jahrgangsweise Paginierung wähle `Annually`. Die Brücke vergleicht die erwarteten Namen und zeigt betroffene Titel vor der Anwendung. Auch bei einer blossen Grossschreibung bleibt die ID erhalten. Beide Richtungen zwischen `JournalArticle` und `UnpublishedWork` sind möglich. Beim Ausblenden der Zeitschrift bleibt ihre Zuordnung erhalten. Ein explizit angegebenes Geschlecht hat Vorrang vor der automatischen Zuordnung. Verwende nur bestätigte Angaben.
+Zeitschriften lassen sich ohne Titel anlegen oder in Gruppen bis 25 Einträgen bearbeiten. Für die jahrgangsweise Paginierung wähle `Annually`. Die Brücke vergleicht die erwarteten Namen, und die Antwort nennt die betroffenen Titel. Auch bei einer blossen Grossschreibung bleibt die ID erhalten. Beide Richtungen zwischen `JournalArticle` und `UnpublishedWork` sind möglich. Beim Ausblenden der Zeitschrift bleibt ihre Zuordnung erhalten. Ein explizit angegebenes Geschlecht hat Vorrang vor der automatischen Zuordnung. Verwende nur bestätigte Angaben.

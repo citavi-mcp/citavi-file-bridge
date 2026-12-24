@@ -1,7 +1,7 @@
 {
     "version":  "10.1-rc15",
     "scope":  "release-candidate-10.1",
-    "coreSha256": "3cb5ed7f34b7710924df32347b3815a13f0b55413339d5b138e6313fc08e94a8",
+    "coreSha256": "8de24e4c10b4b9b7eb2ef635bbe4c0c4b15c2d72d20f2b7e9af03ebc98064019",
     "uploadSha256":  "ab807cf2c7cd9ae3b216e9d80e1d6777900f4e26fb5fbd33b14d8733856a717d",
     "peopleSha256":  "439ba1470eeaeefb9a74b71527f5931750461df38b88ab6b2259b9704353a41b",
     "relationSha256":  "5aaba8f4955d5f20bf39f842f68a99211c3cba57dcf7d565064c0cd994597a06",
