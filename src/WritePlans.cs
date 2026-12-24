@@ -5837,22 +5837,24 @@ public static class CitaviWritePlans {
         foreach(XmlElement e in order.SelectNodes("*"))x.AppendChild(CopyElement(x.OwnerDocument,e));
         return Hash(x);
     }
-    // Shows the plan that runs next and waits for the answer. An import from a batch that was already shown needs no second answer.
+    // Shows the plan that runs next and waits for the answer, if the person wants to be asked. An import from a batch that was already announced needs no second answer.
     static async System.Threading.Tasks.Task<string> Confirm(Project p,XmlElement command,XmlElement plan,string hash,string projectPath,string runtimeRoot,CloudWriteSafety safety,WriteApproval approval){
-        int seconds=WriteApproval.Seconds(command);var order=plan["command"];
+        int seconds=WriteApproval.Seconds(command);var order=plan["command"];bool ask=approval.Asks(order);
         if(command.SelectNodes("importBatch").Count>1)throw new InvalidOperationException("Mehrdeutiger Importstapel.");
         var following=command["importBatch"]==null?new XmlElement[0]:command["importBatch"].SelectNodes("*").Cast<XmlElement>().ToArray();
         if(following.Length==0&&order.GetAttribute("operation")=="import-record"&&approval.Covers(OrderHash(order),safety.PlanId)){
-            approval.Applied(plan.GetAttribute("id"));return "batch";
+            approval.Applied(plan.GetAttribute("id"));return ask?"batch":"";
         }
+        if(!ask)approval.RequireOpen();
         if(following.Length>0){
             if(order.GetAttribute("operation")!="import-record"||following.Length>=MaxImportBatch||following.Any(x=>x.Name!="proposal"||x.GetAttribute("operation")!="import-record"))
                 throw new InvalidOperationException("Ein Stapel besteht aus 2 bis "+MaxImportBatch+" Importen.");
             foreach(var x in following)CitaviPdfImport.ValidateBeforeMutation(p,x,CitaviMacro.ImportSourceRoot,runtimeRoot,projectPath);
         }
-        using(var view=ViewPlan(p,plan,hash,projectPath,runtimeRoot,following))await approval.Require(view,seconds);
+        if(ask)using(var view=ViewPlan(p,plan,hash,projectPath,runtimeRoot,following))await approval.Require(view,seconds);
+        else approval.End();
         approval.Start(following.Select(OrderHash));approval.Applied(plan.GetAttribute("id"));
-        return "user";
+        return ask?"user":"";
     }
     public static async System.Threading.Tasks.Task Apply(Project p,XmlElement command,XmlElement result,CloudWriteSafety safety,bool writes,string projectPath,Func<XmlDocument> snapshot,Func<XmlElement,System.Threading.Tasks.Task<XmlElement>> native,Action guard,string sessionToken,string runtimeRoot=null,Func<string> lastSnapshotPath=null,Action onMutationAttempted=null,WriteApproval approval=null){
         if(!writes||safety==null||guard==null||snapshot==null||native==null)throw new InvalidOperationException("Schreibfreigabe oder Sicherheitsbindung fehlt.");guard();
@@ -6230,7 +6232,8 @@ public static class CitaviWritePlans {
             if(approval!=null){
                 approval.End();XmlElement drift;
                 bool differs=safety.DiffersFromCheckpoint(currentSnapshot.DocumentElement,out drift);
-                if(differs||clearing){
+                if(!clearing)approval.RequireOpen();
+                if(clearing||differs&&approval.Each){
                     int seconds=WriteApproval.Seconds(command);
                     using(var view=ViewRebaseline(p,differs,drift,clearing,projectPath))await approval.Require(view,seconds);
                     // The answer belongs to the state that was shown.

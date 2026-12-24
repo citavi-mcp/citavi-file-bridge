@@ -20,7 +20,7 @@
   <a href="#hilfe-und-fehlermeldungen">Hilfe</a>
 </p>
 
-**[Version 1.1.0](https://github.com/citavi-mcp/citavi-bridge-mcp/releases/tag/v1.1.0) · Citavi 7.5 für Windows · [Neu in dieser Version](https://github.com/citavi-mcp/citavi-bridge-mcp/blob/main/docs/HISTORIE.md#neu-in-110)**
+**[Version 1.2.0](https://github.com/citavi-mcp/citavi-bridge-mcp/releases/tag/v1.2.0) · Citavi 7.5 für Windows · [Neu in dieser Version](https://github.com/citavi-mcp/citavi-bridge-mcp/blob/main/docs/HISTORIE.md#neu-in-120)**
 
 [Bestehende Verbindung aktualisieren](https://github.com/citavi-mcp/citavi-bridge-mcp/blob/main/docs/KI-EINRICHTUNG.md#update-und-hilfe) · Verwende Add-on oder Makro und Desktop-Erweiterung aus demselben Paket. Frage die KI mit `index_status` nach der Schemaversion. Bei einem älteren Index als Schema 5 aktualisiert `sync_index` die lokale Suche.
 
@@ -46,30 +46,30 @@ Lokale Schreibpläne binden Projektdatei, Namen und Projektschlüssel. Eine aktu
 Prüfe den Projektnamen oben und die vier grünen Häkchen unten. Im Beispiel ist **Literatur und Recht** verbunden. Die KI kann bereits nach Titeln suchen. **PDF-Inhalte** und **Schreiben** sind aus.
 
 <p align="center">
-  <img src="../docs/brueckenfenster.png" alt="Citavi Bridge 1.1.0 im Modus Nur lesen. Der Lesetest ist bestanden, die PDF-Freigabe ist aus und die Schreibfreigabe steht auf Nein.">
+  <img src="../docs/brueckenfenster.png" alt="Citavi Bridge 1.2.0 im Modus Nur lesen. Der Lesetest ist bestanden, die PDF-Freigabe ist aus und die Schreibfreigabe steht auf Nein.">
 </p>
 
 - **PDF-Inhalte** · Wähle bei Bedarf **Freigeben** und danach **Ausschalten**. Die Freigabe umfasst auch Dateiexporte und Sicherungen mit Anhängen. Gespeicherte Zitate, Notizen und frühere Kopien können weiterhin lesbar sein.
 - **PDF-Index** · Das zusätzliche Häkchen erlaubt die Suche in bereits indexierten PDF-Texten nach dem Schliessen für höchstens 24 Stunden.
-- **Schreibfreigabe** · Sie erlaubt der KI, Änderungen vorzuschlagen. Bei **Nur lesen** bleibt die Auswahl gesperrt. Eine schreibfähige Verbindung startet mit **Nein**. **Bis zum Speichern** endet beim Speichern oder Neuabgleich. **Ganze Sitzung** gilt längstens bis zum Schliessen. Bei einem Fehler kann die Brücke die Freigabe früher zurücksetzen und nennt den Grund.
+- **Schreibfreigabe** · Sie erlaubt der KI, geprüfte Pläne auszuführen. Bei **Nur lesen** bleibt die Auswahl gesperrt. Eine schreibfähige Verbindung startet mit **Nein**. **Bis zum Speichern** endet beim Speichern oder Neuabgleich. **Ganze Sitzung** gilt längstens bis zum Schliessen. Bei einem Fehler kann die Brücke die Freigabe früher zurücksetzen und nennt den Grund.
 
-## Jede Änderung bestätigst du selbst
+## Änderungen einzeln bestätigen, wenn du willst
 
-Bevor die Brücke etwas ändert, zeigt das Fenster den ganzen Plan mit alten und neuen Werten. Warnungen stehen zuoberst, etwa wenn ein Feld geleert oder eine Person zusammengeführt wird. **Anwenden** wird erst aktiv, wenn du die Liste bis zum Ende gesehen hast. Die Eingabetaste löst nie eine Änderung aus.
+Mit der Schreibfreigabe führt die KI geprüfte Pläne ohne weitere Rückfrage aus. Möchtest du jeden Plan zuerst sehen, setze im Brückenfenster das Häkchen **Jede Änderung einzeln bestätigen**. Es ist am Anfang aus, und das Fenster merkt sich deine Wahl.
 
-Mit **Abbrechen**, mit **Esc**, beim Schliessen oder nach zwei Minuten ohne Antwort ändert sich nichts. Nach einem Nein steht die Schreibfreigabe wieder auf **Nein**. Mehrere Importe zeigt das Fenster gemeinsam und fragt einmal, höchstens für zehn Titel.
+Ist das Häkchen gesetzt, zeigt das Fenster vor jeder Änderung den ganzen Plan mit alten und neuen Werten. Warnungen stehen zuoberst, etwa wenn ein Feld geleert oder eine Person zusammengeführt wird. **Anwenden** wird erst aktiv, wenn du die Liste bis zum Ende gesehen hast. Mit **Abbrechen**, mit **Esc**, beim Schliessen oder nach zwei Minuten ohne Antwort ändert sich nichts, und die Schreibfreigabe steht wieder auf **Nein**. Mehrere Importe zeigt das Fenster gemeinsam und fragt einmal, höchstens für zehn Titel.
 
-Das Fenster fragt auch, bevor ein Neuabgleich Abweichungen übernimmt oder eine Speichersperre aufhebt. Beides ändert nichts an deinem Projekt.
+**Immer gefragt** wirst du, bevor ein Anhang gelöscht oder eine Speichersperre aufgehoben wird, und einmal je Sitzung bei einer ungeprüften Citavi-Version.
 
 [Freigaben und Aufbewahrung](../README.md#zugriff-in-citavi-steuern) · [Grenzen des PDF-Schutzes](https://github.com/citavi-mcp/citavi-bridge-mcp/blob/main/docs/ZUGRIFF.md)
 
 ## Mit welcher Citavi-Version wurde die Brücke getestet?
 
-Citavi Bridge **1.1.0** wurde mit **Citavi 7.5.0.3 für Windows** entwickelt. Die automatisierten Tests für die lokalen Modi verwenden die Programmierschnittstelle (SDK) dieser Version und eigens erstellte Testdaten. Für andere Citavi-Versionen ist die Kompatibilität nicht bestätigt.
+Citavi Bridge **1.2.0** wurde mit **Citavi 7.5.0.3 für Windows** entwickelt. Die automatisierten Tests für die lokalen Modi verwenden die Programmierschnittstelle (SDK) dieser Version und eigens erstellte Testdaten. Für andere Citavi-Versionen ist die Kompatibilität nicht bestätigt.
 
-Version **1.1.0** ist mit automatischen Tests und den Citavi-Programmbibliotheken geprüft, aber noch nicht in einem laufenden Citavi. Probiere Änderungen zuerst mit einem Testprojekt aus.
+Version **1.2.0** ist mit automatischen Tests und den Citavi-Programmbibliotheken geprüft, aber noch nicht in einem laufenden Citavi. Probiere Änderungen zuerst mit einem Testprojekt aus.
 
-**Lokaler Schreibmodus (experimentell)** · Verwende `LocalWrites` nur mit einer Kopie deines Projekts. Im Test für 1.1.0 wurde das Speichern simuliert. Der Praxistest mit einer lokalen Datei (`.ctv6`) steht noch aus. Er umfasst das Speichern, Schliessen, erneute Öffnen und Rückgängigmachen einer Änderung in Citavi.
+**Lokaler Schreibmodus (experimentell)** · Verwende `LocalWrites` nur mit einer Kopie deines Projekts. Im Test für 1.2.0 wurde das Speichern simuliert. Der Praxistest mit einer lokalen Datei (`.ctv6`) steht noch aus. Er umfasst das Speichern, Schliessen, erneute Öffnen und Rückgängigmachen einer Änderung in Citavi.
 
 **In Citavi weiterarbeiten** · Das Hauptfenster bleibt normalerweise gesperrt. Nur das Add-on bietet beim Start mit gedrückter Umschalttaste einen freiwilligen Testmodus. Er ist noch nicht im laufenden Citavi geprüft. Probiere ihn ausschliesslich mit einem Testprojekt aus. [Anleitung zum Testmodus](https://github.com/citavi-mcp/citavi-bridge-mcp/blob/main/docs/KI-EINRICHTUNG.md#optional-im-add-on--in-citavi-weiterarbeiten)
 

@@ -5,7 +5,7 @@ $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\src\CitaviBridge.c
 $start = $source.IndexOf('internal sealed class BridgeRequestPump ', [StringComparison]::Ordinal)
 $end = $source.IndexOf('// Safe scalar state only:', $start, [StringComparison]::Ordinal)
 if ($start -lt 0 -or $end -le $start) { throw 'BridgeWindow source not found' }
-$body = 'using System; using System.Text; using System.Linq; using System.Xml; using System.Windows.Forms; using System.Collections.Generic;' + $source.Substring($start,$end-$start)
+$body = 'using System; using System.Text; using System.Linq; using System.Xml; using System.Windows.Forms; using System.IO; using System.Collections.Generic;' + $source.Substring($start,$end-$start)
 
 # Real WinForms message loop with synthetic, transparent, taskbar-free windows.
 $probe = @'
@@ -79,7 +79,7 @@ public static class QuestionProbe {
         internal System.Threading.Tasks.Task<bool> Answer;
         internal Case(params string[] body){
             Form=new Form{Opacity=0,ShowInTaskbar=false};View=new BridgeWindow(Form,"Test","synthetic","key","session",1,true,true,true,"test");
-            foreach(string x in body)Plan.Body.Add(x);Form.Show();View.Writes.Checked=true;View.Busy(true);
+            foreach(string x in body)Plan.Body.Add(x);Form.Show();View.Each.Checked=true;View.Writes.Checked=true;View.Busy(true);
         }
         internal void Ask(int seconds){Answer=View.Ask(Plan,seconds);}
         static IEnumerable<Control> All(Control c){return c.Controls.Cast<Control>().SelectMany(x=>new[]{x}.Concat(All(x)));}
@@ -177,7 +177,41 @@ foreach ($mode in 'readonly','CloudTestWrites','CloudOriginalWrites','LocalTest'
             }
             $checks++
         }
+        if ($view.Each.Checked -or $view.Each.Enabled -ne $writable) { throw "The question before every change is an option" }
+        $approval=$view.Approval.GetType().GetField('Each',[Reflection.BindingFlags]'Instance,NonPublic')
+        $remember=$view.GetType().GetMethod('RememberEach',[Reflection.BindingFlags]'Instance,NonPublic')
+        $choice=Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')+'\choice')
+        $remember.Invoke($view,@([string]$choice))
+        if ($view.Each.Checked -or $approval.GetValue($view.Approval)) { throw "No choice means no question" }
+        $view.Each.Checked=$true
+        if (!$approval.GetValue($view.Approval) -or !(Test-Path -LiteralPath $choice)) { throw "The choice must apply and stay" }
+        $next=New-Object System.Windows.Forms.Form
+        try {
+            $later=[BridgeWindow]::new($next,'x','example','key','session',1,$cloud,$writable,$original,'test')
+            $remember.Invoke($later,@([string]$choice))
+            if ($later.Each.Checked -ne $writable -or $approval.GetValue($later.Approval) -ne $writable) { throw "The next session must know the choice" }
+        } finally { $next.Dispose() }
+        $view.Each.Checked=$false
+        if ($approval.GetValue($view.Approval) -or (Test-Path -LiteralPath $choice)) { throw "The choice can be taken back" }
+        # Where the file should be is a folder: the choice still applies to this session, and the window says so.
+        [void](New-Item -ItemType Directory -Path $choice)
+        $view.Each.Checked=$true
+        if (!$approval.GetValue($view.Approval) -or !($form.Controls | Where-Object { $_.Text -like 'Die Einstellung gilt nur*' })) { throw "A choice that cannot be kept must be said" }
+        $view.Each.Checked=$false
+        Remove-Item -LiteralPath (Split-Path $choice) -Recurse
+        $checks+=5
         if ($view.OfflinePdf.Enabled -or $view.OfflinePdf.Checked) { throw "Offline default" }
+        # A disabled check box still shows its whole box: something is drawn on the left, the middle and the right of it.
+        foreach ($box in @($view.OfflinePdf, $view.Each)) {
+            if ($box.Enabled) { continue }
+            $drawn = [Drawing.Bitmap]::new($box.Width,$box.Height)
+            try {
+                $box.DrawToBitmap($drawn,[Drawing.Rectangle]::new(0,0,$box.Width,$box.Height))
+                $back = $box.BackColor.ToArgb(); $columns = 0
+                for ($x = 0; $x -lt 13; $x++) { for ($y = 0; $y -lt $box.Height; $y++) { if ($drawn.GetPixel($x,$y).ToArgb() -ne $back) { $columns++; break } } }
+                if ($columns -lt 10) { throw "Disabled check box loses its box: $($box.Text) ($columns)" }
+            } finally { $drawn.Dispose() }
+        }
         $view.Pdf.Checked=$true
         if (!$view.OfflinePdf.Enabled) { throw "Offline grant" }
         $view.OfflinePdf.Checked=$true

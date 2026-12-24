@@ -2,7 +2,7 @@
 
 > **Inoffizielle Erweiterung** · Citavi Bridge ist ein unabhängiges Projekt ohne Partnerschaft, offizielle Unterstützung oder Empfehlung durch Lumivero, den Hersteller von Citavi.
 
-## Aktueller Stand 1.1.0
+## Aktueller Stand 1.2.0
 
 Öffne dein Projekt in Citavi 7.5 für Windows und wähle **Extras → Citavi Bridge verbinden…**. Prüfe Projektnamen, Modus und Lesetest im [Brückenfenster](README.md#zugriff-in-citavi-steuern). Bei einer neuen Verbindung sind PDF-Inhalte und Schreiben zunächst gesperrt.
 

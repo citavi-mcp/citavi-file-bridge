@@ -10,7 +10,7 @@
 
 ## Optionaler Fenstermodus für das Add-on
 
-In 1.1.0 startet **Extras → Citavi Bridge verbinden…** wie bisher mit gesperrtem Hauptfenster. Wer beim Klick die Umschalttaste hält, kann im Bestätigungsdialog einmalig den Testmodus starten. Probiere das zuerst mit einem entbehrlichen Projekt aus. Beim Schreiben sind die Citavi-Fenster gesperrt. Bestehende Pläne nach manuellen Änderungen verwerfen und neu vorbereiten. Beim Schliessen der Verbindung endet die Auswahl. Das Makro bleibt modal.
+In 1.2.0 startet **Extras → Citavi Bridge verbinden…** wie bisher mit gesperrtem Hauptfenster. Wer beim Klick die Umschalttaste hält, kann im Bestätigungsdialog einmalig den Testmodus starten. Probiere das zuerst mit einem entbehrlichen Projekt aus. Beim Schreiben sind die Citavi-Fenster gesperrt. Bestehende Pläne nach manuellen Änderungen verwerfen und neu vorbereiten. Beim Schliessen der Verbindung endet die Auswahl. Das Makro bleibt modal.
 
 ## Lokales Projekt oder Cloud-Projekt?
 
@@ -24,7 +24,7 @@ Lokale Schreibpläne binden Projektdatei, Namen und Projektschlüssel. Eine aktu
 
 **Schreibfreigabe** startet immer auf **Nein**. **Bis zum Speichern** gilt für einen geprüften Vorgang bis zum Speichern oder Neuabgleich. **Ganze Sitzung** erlaubt mehrere Vorgänge bis zum Schliessen. Bei einem Fehler kann die Brücke die Freigabe früher zurücksetzen und nennt den Grund. Bei **PDF-Inhalte** kannst du jederzeit zwischen Aufträgen **Freigeben** oder **Ausschalten** wählen. Die zusätzliche Offline-Freigabe bleibt freiwillig und endet nach spätestens 24 Stunden.
 
-Die Schreibfreigabe allein ändert nichts. **Vor jeder Änderung zeigt das Fenster den ganzen Plan** mit alten und neuen Werten. Erst dein Klick auf **Anwenden** führt ihn aus. Ohne Antwort innert zwei Minuten, mit **Abbrechen** oder mit **Esc** bleibt das Projekt unverändert, und die Schreibfreigabe steht wieder auf **Nein**. Bis zu zehn Importe können gemeinsam erscheinen und brauchen dann nur eine Antwort. Auch ein Neuabgleich mit Abweichungen und das Aufheben einer Speichersperre fragen vorher nach.
+Die Schreibfreigabe allein ändert nichts. Die KI bereitet einen geprüften Plan vor und führt ihn dann ohne weitere Rückfrage aus. Mit dem Häkchen **Jede Änderung einzeln bestätigen** zeigt das Fenster vorher den ganzen Plan mit alten und neuen Werten und wartet auf deinen Klick auf **Anwenden**. Ohne Antwort innert zwei Minuten, mit **Abbrechen** oder mit **Esc** bleibt das Projekt unverändert, und die Schreibfreigabe steht wieder auf **Nein**. Bis zu zehn Importe können gemeinsam erscheinen und brauchen dann nur eine Antwort. Das Häkchen ist am Anfang aus, und das Fenster merkt sich deine Wahl. Vor dem Löschen eines Anhangs, dem Aufheben einer Speichersperre und dem Schreiben mit einer ungeprüften Citavi-Version fragt das Fenster immer.
 
 ![Brückenfenster mit einem Beispielprojekt und ausgeschalteter PDF- und Schreibfreigabe](docs/brueckenfenster.png)
 
@@ -33,8 +33,9 @@ Das Fenster zeigt Projekt, Anzahl der Titel und Verbindungsmodus. Bei der MCP-Ve
 | Freigabe | Wirkung in dieser Sitzung |
 | --- | --- |
 | PDF-Inhalte freigeben | Erlaubt PDF-Suche, Extraktion, Markierungen, binären Anhangsexport und neue Sicherungen mit Anhängen. Auch in einer Leseverbindung erforderlich. |
-| Änderungen erlauben | Lässt in einer schreibfähigen Verbindung geprüfte Pläne zur Bestätigung zu. Die Sicherheitsbedingungen für Cloud-Schreibpläne bleiben bestehen. |
-| Schreibfreigabe beibehalten | Behält die Erlaubnis nach erfolgreichem Speichern bei. Jeder Plan wird trotzdem einzeln bestätigt. Bei Fehlern oder einer Sperre kann sie zurückgesetzt werden. |
+| Schreibfreigabe · Bis zum Speichern | Lässt in einer schreibfähigen Verbindung geprüfte Pläne zu und endet nach dem Speichern oder Neuabgleich. Ein angekündigter Stapel von Importen zählt als ein Vorgang. Die Sicherheitsbedingungen für Cloud-Schreibpläne bleiben bestehen. |
+| Schreibfreigabe · Ganze Sitzung | Behält die Erlaubnis nach erfolgreichem Speichern bei. Bei Fehlern oder einer Sperre kann sie zurückgesetzt werden. |
+| Jede Änderung einzeln bestätigen | Zeigt jeden Plan vor der Ausführung und wartet auf deine Antwort. Nach dem ersten Start aus, danach gilt deine letzte Wahl. |
 
 **Beide Freigaben beginnen ausgeschaltet.** Nur das Fenster kann sie setzen. Das Entfernen der PDF-Freigabe sperrt künftige Zugriffe. Metadaten, bereits erfasste Wissenselemente und zuvor erzeugte Kopien bleiben verfügbar. Die Brücke kontrolliert keinen direkten Dateisystemzugriff eines anderen Programms.
 
@@ -48,7 +49,7 @@ Nenne die Versionen von Citavi und der Brücke, die Startvariante, den Modus und
 
 ## Für Entwicklerinnen und Entwickler
 
-Der Quellstand 1.1.0 verwendet das Planformat `10.1-rc15`. Die acht Quellmodule stehen in [src/core-version.json](src/core-version.json). Das [MCP-Repository](https://github.com/citavi-mcp/citavi-bridge-mcp) bindet die Brücke über Tag, Commit und SHA-256 ein. Es enthält Adapter, Installer, Paketgenerator und Installationsanleitungen.
+Der Quellstand 1.2.0 verwendet das Planformat `10.1-rc15`. Die acht Quellmodule stehen in [src/core-version.json](src/core-version.json). Das [MCP-Repository](https://github.com/citavi-mcp/citavi-bridge-mcp) bindet die Brücke über Tag, Commit und SHA-256 ein. Es enthält Adapter, Installer, Paketgenerator und Installationsanleitungen.
 
 Für die synthetischen Tests sind eine lokale Citavi-7-Installation und Windows PowerShell 5.1 erforderlich. Verwende einen kurzen, neuen temporären Testpfad.
 

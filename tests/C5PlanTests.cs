@@ -1523,7 +1523,7 @@ class C5PlanTests {
   if(hash!=null)c.SetAttribute("planSha256",hash);if(seconds!=null)c.SetAttribute("decisionSeconds",seconds);if(undo!=null)c.SetAttribute("undoRequestId",undo);
   if(operation=="rebaseline-write-state"&&payload.HasAttribute("clear"))c.SetAttribute("clearPermanentSaveBlock","true");
   string file=Path.Combine(f.Session,id+".request.xml");CitaviMacro.AtomicSave(doc,file);
-  CitaviMacro.ProcessRequestCoreAsync(f.P,file,f.Session,new string('b',32),f.P.Key,"cloud:synthetic",true,delegate{between();},delegate{f.Saves++;return Task.FromResult(true);},f.Directory,f.Directory,null,direct?null:f.Safety,!direct,!direct,false,null,null,null,null,null,null,null,answer).GetAwaiter().GetResult();
+  CitaviMacro.ProcessRequestCoreAsync(f.P,file,f.Session,new string('b',32),f.P.Key,"cloud:synthetic",true,delegate{between();},delegate{f.Saves++;return Task.FromResult(true);},f.Directory,f.Directory,null,direct?null:f.Safety,!direct,!direct,false,null,null,null,settle,null,null,null,answer).GetAwaiter().GetResult();
   return CitaviMacro.LoadXml(Path.Combine(f.Session,id+".response.xml")).DocumentElement;
  }
  // Returns the first refused reply, otherwise the reply to apply after a successful save.
@@ -1829,10 +1829,10 @@ class C5PlanTests {
   }
  }
  // ---- R1: the question in the window before every change ----
- static List<string> shown=new List<string>();static List<int> thinking=new List<int>();
- static void Answering(Func<PlanView,bool> say,Action test){
+ static List<string> shown=new List<string>();static List<int> thinking=new List<int>();static Func<string,bool,bool,bool> settle;
+ static void Answering(Func<PlanView,bool> say,Action test,bool each=true){
   shown.Clear();thinking.Clear();
-  answer=new WriteApproval(delegate(PlanView v,int s){shown.Add(v.Title+"\n"+v.Subject+"\n"+v.Text());thinking.Add(s);return Task.FromResult(say(v));});
+  answer=new WriteApproval(delegate(PlanView v,int s){shown.Add(v.Title+"\n"+v.Subject+"\n"+v.Text());thinking.Add(s);return Task.FromResult(say(v));}){Each=each};
   try{test();}finally{answer=null;between=delegate{};}
  }
  static bool Declined(XmlElement r){return r.GetAttribute("ok")=="false"&&r.GetAttribute("errorCode")=="user-declined"&&r.GetAttribute("mutationAttempted")=="false"&&r.GetAttribute("failurePhase")=="before-mutation"&&r.InnerText.Contains("Nicht bestätigt");}
@@ -1944,6 +1944,84 @@ class C5PlanTests {
   f.Safety.BlockUpload("synthetic lock");Check(f.Safety.PermanentSaveBlocked,"R1 lock fixture");state=f.Safety.StateHash;
   Answering(v=>false,delegate{var r=RebaselineOrder(f,true);Check(Declined(r)&&f.Safety.PermanentSaveBlocked&&f.Safety.StateHash==state&&shown.Single().Contains("Speichersperre aufheben?")&&shown[0].Contains("Keine Abweichungen"),"R1 a no keeps the lock "+r.OuterXml+shown.FirstOrDefault());});
   Answering(v=>true,delegate{var r=RebaselineOrder(f,true);Check(r.GetAttribute("ok")=="true"&&!f.Safety.PermanentSaveBlocked&&shown.Count==1,"R1 a yes lifts the lock "+r.InnerText);});
+ }
+ // The question is an option. Without it the write permission alone decides, and nothing claims an answer.
+ static void R1Optional(){
+  Func<XmlElement,bool> quiet=r=>r.GetAttribute("ok")=="true"&&!r.HasAttribute("confirmation")&&shown.Count==0;
+  Check(!new WriteApproval(delegate{return Task.FromResult(true);}).Each&&WriteApproval.Refuse.Each,"R1 off by default, never without a window");
+  var f=new Fixture();
+  Answering(v=>false,delegate{
+   Check(Send(f,"status",null,null).GetAttribute("confirmation")=="off","R1 the status names the setting");
+   var r=Go(f,Change(f,"Title","Changed").OuterXml);Check(quiet(r)&&f.R.Title=="Changed","R1 no question without the option "+r.OuterXml);
+   f.R.Title="By hand";r=RebaselineOrder(f);Check(quiet(r),"R1 a new comparison asks nothing without the option "+r.OuterXml);
+   r=ImportNext(f,Import("One"),Import("Two"));Check(quiet(r)&&answer.Pending,"R1 a batch keeps the permission "+r.OuterXml);
+   r=ImportNext(f,Import("Two"));Check(quiet(r)&&!answer.Pending&&f.P.References.Count==3,"R1 the batch ends with its last import "+r.OuterXml);
+   ImportNext(f,Import("Three"),Import("Four"));r=ImportNext(f,Import("Other"));Check(quiet(r)&&!answer.Pending,"R1 another import ends the batch "+r.OuterXml);
+   f.Safety.BlockUpload("synthetic lock");r=RebaselineOrder(f,true);Check(Declined(r)&&f.Safety.PermanentSaveBlocked&&shown.Count==1,"R1 the lock always asks "+r.OuterXml);
+  },false);
+  var ask=new WriteApproval(delegate{return Task.FromResult(true);});
+  foreach(var x in new Dictionary<string,bool>{{"<command operation='remove-attachment'/>",true},{"<command operation='composite-plan'><step operation='apply-batch'/><step operation='remove-attachment'/></command>",true},
+   {"<command operation='composite-plan'><step operation='apply-batch'/></command>",false},{"<command operation='merge-persons'/>",false}})Check(ask.Asks(Doc(x.Key).DocumentElement)==x.Value,"R1 only a deletion always asks: "+x.Key);
+  var d=new Fixture();
+  Answering(v=>false,delegate{var r=Send(d,"apply-batch",Doc("<bundle><change id='"+d.R.Id+"' field='Title'><expected>Before</expected><value>Direct</value></change></bundle>").DocumentElement,null,null,true);Check(quiet(r)&&d.R.Title=="Direct","R1 direct order without the option "+r.OuterXml);},false);
+ }
+ // «Bis zum Speichern» stays open after a save only for the imports that were announced. Everything else needs a new permission.
+ static void R1BatchPermission(){
+  Action<bool,bool,Action<Fixture,BridgeWindow>> run=delegate(bool whole,bool each,Action<Fixture,BridgeWindow> test){
+   var f=new Fixture();
+   using(var form=new System.Windows.Forms.Form()){
+    var window=new BridgeWindow(form,"Synthetic","test","test","test",1,true,true,true,"Test");
+    window.Writes.Checked=true;window.KeepWrites.Checked=whole;
+    Answering(v=>true,delegate{
+     answer=window.Approval;if(each)answer=new WriteApproval(delegate(PlanView v,int s){shown.Add(v.Title);return Task.FromResult(true);}){Each=true};
+     settle=delegate(string op,bool ok,bool mutated){
+      if(!each)return CitaviMacro.SettleWritePermission(window,op,ok,f.Safety.PermanentSaveBlocked,f.Safety.ComparisonRequired,mutated,f.Safety.UnsavedPlan);
+      return false;
+     };
+     try{test(f,window);}finally{settle=null;}
+    });
+   }
+  };
+  Func<XmlElement,bool> refused=r=>r.GetAttribute("ok")=="false"&&r.GetAttribute("mutationAttempted")=="false"&&r.InnerText.Contains("angekündigten Importe");
+  run(false,false,(f,w)=>{
+   ImportNext(f,Import("One"),Import("Two"),Import("Three"));Check(w.Writes.Checked,"R1 the permission outlasts the first save of a batch");
+   ImportNext(f,Import("Two"));Check(w.Writes.Checked,"R1 the permission outlasts the second save of a batch");
+   ImportNext(f,Import("Three"));Check(!w.Writes.Checked&&f.P.References.Count==4,"R1 the last save of a batch ends the permission");
+  });
+  // Another plan, a new batch, another order and a new comparison are refused, change nothing and end the permission.
+  var foreign=new Dictionary<string,Func<Fixture,XmlElement>>{
+   {"edit",f=>Go(f,Change(f,"Title","Changed").OuterXml)},{"batch",f=>ImportNext(f,Import("Two"),Import("Four"))},
+   {"import",f=>ImportNext(f,Import("Other"))},{"rebaseline",f=>RebaselineOrder(f)},
+   {"direct",f=>Send(f,"apply-batch",Doc("<bundle><change id='"+f.R.Id+"' field='Title'><expected>Before</expected><value>Direct</value></change></bundle>").DocumentElement,null,null,true)}};
+  foreach(var x in foreign){
+   run(false,false,(f,w)=>{
+    ImportNext(f,Import("One"),Import("Two"));string before=CloudWriteSafety.SnapshotHash(f.Snapshot().DocumentElement);int saves=f.Saves;
+    var r=x.Value(f);Check(refused(r)&&shown.Count==0,"R1 a held permission refuses: "+x.Key+" "+r.OuterXml);
+    Check(!w.Writes.Checked&&f.Saves==saves&&CloudWriteSafety.SnapshotHash(f.Snapshot().DocumentElement)==before,"R1 nothing changed and the permission is gone: "+x.Key);
+   });
+   // The person chose more: the whole session, or the permission anew.
+   run(true,false,(f,w)=>{ImportNext(f,Import("One"),Import("Two"));var r=x.Value(f);Check(r.GetAttribute("ok")=="true"&&w.Writes.Checked,"R1 the whole session allows: "+x.Key+" "+r.OuterXml);});
+   run(false,false,(f,w)=>{
+    ImportNext(f,Import("One"),Import("Two"));w.GetType().GetMethod("Choose",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Invoke(w,new object[]{1});
+    var r=x.Value(f);Check(r.GetAttribute("ok")=="true","R1 a new permission allows: "+x.Key+" "+r.OuterXml);
+   });
+  }
+  // A failure in the middle ends the batch and with it the permission.
+  run(false,false,(f,w)=>{
+   ImportNext(f,Import("One"),Import("Two"));
+   var bad=Send(f,"prepare-write-plan",Doc("<proposal operation='import-record'><record type='Book' metadataOnly='true'><field name='Nonsense'>x</field></record></proposal>").DocumentElement,null);
+   Check(bad.GetAttribute("ok")=="false"&&!w.Writes.Checked,"R1 a failure within a batch ends the permission "+bad.OuterXml);
+  });
+  // A save that is refused before it starts can be repeated, also for the last import of a batch.
+  run(false,false,(f,w)=>{
+   ImportNext(f,Import("One"),Import("Two"));
+   var prep=Send(f,"prepare-write-plan",Import("Two"),null);var r=Send(f,"apply-write-plan",Bundle(f,CitaviMacro.LoadXml(prep.GetAttribute("planFile"))),prep.GetAttribute("planSha256"));
+   var early=Send(f,"save",null,new string('0',64));Check(r.GetAttribute("ok")=="true"&&early.GetAttribute("ok")=="false"&&early.GetAttribute("mutationAttempted")=="false","R1 save refused before it starts "+early.OuterXml);
+   Check(f.Safety.SavePending&&w.Writes.Checked,"R1 an import without its save keeps the permission");
+   var saved=Send(f,"save",null,prep.GetAttribute("planSha256"));Check(saved.GetAttribute("ok")=="true"&&!w.Writes.Checked,"R1 the repeated save ends the permission "+saved.OuterXml);
+  });
+  // With the option on every other plan asks, as before.
+  run(false,true,(f,w)=>{ImportNext(f,Import("One"),Import("Two"));Go(f,Change(f,"Title","Changed").OuterXml);Check(shown.Count==2&&f.R.Title=="Changed","R1 with the option another plan asks");});
  }
  static void R1Direct(){
   // Only the older test copies still accept orders without a plan.
@@ -2097,6 +2175,8 @@ class C5PlanTests {
   Tuple.Create("R1ImportBatch",(Action)R1ImportBatch,6),
   Tuple.Create("R1Rebaseline",(Action)R1Rebaseline,2),
   Tuple.Create("R1Direct",(Action)R1Direct,1),
+  Tuple.Create("R1Optional",(Action)R1Optional,1),
+  Tuple.Create("R1BatchPermission",(Action)R1BatchPermission,4),
   Tuple.Create("R1Text",(Action)R1Text,1),
   Tuple.Create("R1Exact",(Action)R1Exact,3),
   Tuple.Create("R1Repeat",(Action)R1Repeat,1),
