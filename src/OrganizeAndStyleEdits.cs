@@ -832,16 +832,44 @@ public static class CitaviOrganizeStyle {
 
     // --- 5b. Create Categories Tree (v0.6.0: arbitrary outline hierarchy, reuse existing by Name, full undo-organize) ---
 
+    // One count everywhere: the categories a plan newly creates. Existing ones are free.
+    internal const int MaxNewCategoriesPerPlan = 100;
+    internal const int MaxCategoryPathsPerPlan = 500;
+
+    internal static int CountNewCategories(Project project, IEnumerable<string[]> paths) {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var segs in paths) {
+            IEnumerable<Category> siblings = project.Categories;
+            string key = "";
+            foreach (string seg in segs) {
+                key += "\u0001" + seg; // Not a legal XML character, so no name can contain it.
+                var existing = siblings == null ? null : siblings.FirstOrDefault(x => String.Equals(x.Name, seg, StringComparison.Ordinal));
+                if (existing != null) siblings = existing.Categories;
+                else { siblings = null; seen.Add(key); }
+            }
+        }
+        return seen.Count;
+    }
+
+    internal static string[] CategoryPathSegments(XmlElement path) {
+        return path.SelectNodes("segment").Cast<XmlElement>().Select(x => (x.InnerText ?? "").Trim()).ToArray();
+    }
+
+    internal static void RequireNewCategoryLimit(Project project, IEnumerable<string[]> paths) {
+        int added = CountNewCategories(project, paths);
+        if (added > MaxNewCategoriesPerPlan)
+            throw new InvalidOperationException("Der Plan wuerde " + added + " neue Kategorien anlegen; erlaubt sind " + MaxNewCategoriesPerPlan + " je Plan.");
+    }
+
     internal static List<Tuple<string, string[]>> ValidateCreateCategories(Project project, XmlElement command, int maxCategoryActions) {
         var paths = command.SelectNodes("path").Cast<XmlElement>().ToArray();
-        if (paths.Length < 1 || paths.Length > maxCategoryActions)
-            throw new InvalidOperationException("create-categories erfordert 1 bis " + maxCategoryActions + " Pfade.");
+        if (paths.Length < 1 || paths.Length > MaxCategoryPathsPerPlan)
+            throw new InvalidOperationException("create-categories erfordert 1 bis " + MaxCategoryPathsPerPlan + " Pfade (erhalten: " + paths.Length + ").");
         var seenKeys = new HashSet<string>(StringComparer.Ordinal);
         var specs = new List<Tuple<string, string[]>>();
-        int totalSegments = 0;
         foreach (var path in paths) {
             CheckSchema(path, new[] { "key" }, new[] { "segment" }, "path");
-            var segs = path.SelectNodes("segment").Cast<XmlElement>().Select(x => (x.InnerText ?? "").Trim()).ToArray();
+            var segs = CategoryPathSegments(path);
             if (segs.Length < 1 || segs.Length > 6)
                 throw new InvalidOperationException("Kategoriepfad muss 1 bis 6 Ebenen umfassen.");
             foreach (string s in segs) {
@@ -853,11 +881,9 @@ public static class CitaviOrganizeStyle {
             if (String.IsNullOrEmpty(key)) key = String.Join(" / ", segs);
             if (!seenKeys.Add(key))
                 throw new InvalidOperationException("Doppelter Pfadschluessel in create-categories: " + key);
-            totalSegments += segs.Length;
             specs.Add(Tuple.Create(key, segs));
         }
-        if (totalSegments > Math.Max(maxCategoryActions * 4, 200))
-            throw new InvalidOperationException("Gesamtanzahl der Kategorie-Segmente ueberschreitet das Limit.");
+        RequireNewCategoryLimit(project, specs.Select(x => x.Item2));
         return specs;
     }
 

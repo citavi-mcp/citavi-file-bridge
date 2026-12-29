@@ -130,6 +130,7 @@ if($shards -gt 1){
 }
 Add-SdkTest 'C101ExtendedTests'
 Add-SdkTest 'ReviewTests'
+Add-SdkTest 'V140Tests'
 foreach($name in 'C5OriginalMode','C5ArchiveProof','C5Start','C5MatrixPreparation','C5PlanClient','C101CloudBlock'){
  Add-ScriptTest $name $name
 }

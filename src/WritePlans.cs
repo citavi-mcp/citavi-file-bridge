@@ -956,14 +956,15 @@ public static class CitaviWritePlans {
         else if(op=="add-subheading"){if(c.SelectNodes("subheading").Count!=1)throw new InvalidOperationException("Genau ein subheading-Element erforderlich.");children=new[]{"subheading"};}
         else if(op=="set-citation-style"){if(c.SelectNodes("citationStyle").Count!=1)throw new InvalidOperationException("Genau ein citationStyle-Element erforderlich.");children=new[]{"citationStyle"};}
         else if(op=="assign-groups"||op=="assign-keywords"||op=="assign-categories-batch"){int cnt=c.SelectNodes("assignment").Count;if(cnt<1||cnt>maxAffected)throw new InvalidOperationException(op+" ueberschreitet Obergrenze (1 bis "+maxAffected+").");children=new[]{"assignment"};}
-        else if(op=="create-categories"){int cnt=c.SelectNodes("path").Count;int segs=c.SelectNodes("path/segment").Count;int maxCategories=MaxCategoryActions();if(cnt<1||segs<1||segs>maxCategories||cnt>maxCategories)throw new InvalidOperationException("create-categories ueberschreitet Obergrenze (1 bis "+maxCategories+").");children=new[]{"path"};}
+        else if(op=="create-categories"){int cnt=c.SelectNodes("path").Count;if(cnt<1||cnt>CitaviOrganizeStyle.MaxCategoryPathsPerPlan)throw new InvalidOperationException("create-categories erfordert 1 bis "+CitaviOrganizeStyle.MaxCategoryPathsPerPlan+" Pfade (erhalten: "+cnt+").");CitaviOrganizeStyle.RequireNewCategoryLimit(p,c.SelectNodes("path").Cast<XmlElement>().Select(CitaviOrganizeStyle.CategoryPathSegments));children=new[]{"path"};}
         else if(op=="composite-plan"){
             if(c.SelectSingleNode("step/change[@field='CitationKey']")!=null)
                 throw new InvalidOperationException(p.Engine.Settings.BibTeXCitationKey.IsCitationKeyEnabled?
                     "CitationKey braucht einen eigenen Plan.":"CitationKey ist in Citavi deaktiviert und braucht einen eigenen Plan.");
             var steps=c.SelectNodes("step").Cast<XmlElement>().ToArray();
             if(steps.Length<1||steps.Length>15)throw new InvalidOperationException("composite-plan erfordert 1 bis 15 Schritte.");
-            int totalFieldChanges=0,totalCategoryActions=0,totalImportCount=0;
+            int totalFieldChanges=0,totalImportCount=0;
+            var newCategoryPaths=new List<string[]>();
             var totalAffectedRefs=new HashSet<string>(StringComparer.Ordinal);
             // Expected values belong to the pre-plan snapshot. Never rebase them mid-plan.
             // Only pre-mutation links describe each person step's input. BeginSave sees
@@ -980,7 +981,7 @@ public static class CitaviWritePlans {
                 if(addedLinks.TryGetValue(Guid.Parse(id),out added))refs.UnionWith(added);
                 return refs;
             };
-            int maxFields=MaxFieldChanges(),maxCats=MaxCategoryActions();
+            int maxFields=MaxFieldChanges();
             foreach(var step in steps){
                 string sOp=step.GetAttribute("operation");
                 if(!CompositeAllowedOps.Contains(sOp))throw new InvalidOperationException("Composite-Schrittoperation nicht freigegeben: "+sOp);
@@ -1062,7 +1063,7 @@ public static class CitaviWritePlans {
                         CitaviPeople.IncludeDescendants(p,changedFields);
                         mayRefreshShortTitle.UnionWith(changedFields);
                     }else if(sOp=="create-categories"){
-                        totalCategoryActions+=step.SelectNodes("path/segment").Count;
+                        newCategoryPaths.AddRange(step.SelectNodes("path").Cast<XmlElement>().Select(CitaviOrganizeStyle.CategoryPathSegments));
                     }else if(sOp=="assign-categories-batch"||sOp=="assign-groups"||sOp=="assign-keywords"){
                         foreach(XmlElement asgn in step.SelectNodes("assignment"))totalAffectedRefs.Add(asgn.GetAttribute("referenceId"));
                     }else if(sOp=="import-record"){
@@ -1071,7 +1072,7 @@ public static class CitaviWritePlans {
                 }
             }
             if(totalFieldChanges>maxFields)throw new InvalidOperationException("composite-plan ueberschreitet MaxFieldChanges ("+maxFields+").");
-            if(totalCategoryActions>maxCats)throw new InvalidOperationException("composite-plan ueberschreitet MaxCategoryActions ("+maxCats+").");
+            CitaviOrganizeStyle.RequireNewCategoryLimit(p,newCategoryPaths);
             // Apply checked this limit before the first change. In the changed project an imported title would also count as an affected one.
             if(!appliedCheckpoint&&totalAffectedRefs.Count+totalImportCount>maxAffected)throw new InvalidOperationException("composite-plan ueberschreitet MaxAffectedReferences. Anzahl "+(totalAffectedRefs.Count+totalImportCount)+", Grenze "+maxAffected+".");
             children=new[]{"step"};
@@ -1544,7 +1545,7 @@ public static class CitaviWritePlans {
             if(cnt<1||cnt>maxAffected)throw new InvalidOperationException("Tag-Ruecknahme ueberschreitet MaxAffectedReferences.");
         }else if(jOp=="create-categories"){
             int cnt=journal.SelectNodes("created").Count;
-            if(cnt>maxCategoryActions)throw new InvalidOperationException("Kategorie-Ruecknahme ueberschreitet MaxCategoryActions.");
+            if(cnt>CitaviOrganizeStyle.MaxNewCategoriesPerPlan)throw new InvalidOperationException("Kategorie-Ruecknahme ueberschreitet 100 neue Kategorien je Plan.");
         }else if(jOp=="update-task"){
             int cnt=journal.SelectNodes("task").Count;
             if(cnt<1||cnt>maxAffected)throw new InvalidOperationException("Aufgaben-Ruecknahme ueberschreitet MaxAffectedReferences.");
@@ -6306,7 +6307,7 @@ public static class CitaviWritePlans {
     }
     static readonly string[] SwitchNames={"IsOrganization","Protected","autoSort","matchCase","matchWholeWord","deleteEmptySource","allowLinked"};
     // Limits, hashes and preconditions. They change nothing in the project.
-    static readonly HashSet<string> SilentNames=new HashSet<string>("operation requestId planSha256 writePlanSha256 schema moduleVersion projectKey projectPath maximumAffectedReferences affectedReferences sha256 protectedSha256 applied allowLinked allowMultiple allowDuplicate encoding allowClear confirmDelete childCount key utc rollback mutation verified xml:space annotationId entityLinkId".Split(' '),StringComparer.Ordinal);
+    static readonly HashSet<string> SilentNames=new HashSet<string>("operation requestId planSha256 writePlanSha256 schema moduleVersion projectKey projectPath maximumAffectedReferences affectedReferences sha256 protectedSha256 applied allowLinked allowMultiple allowDuplicate encoding allowClear anywhere confirmDelete childCount key utc rollback mutation verified xml:space annotationId entityLinkId".Split(' '),StringComparer.Ordinal);
     static readonly string[] AutoTitleFields={"Title","Subtitle","Year","Date","Authors","Editors","Organizations","LastName","FirstName","Abbreviation","periodicalId"};
     static Dictionary<string,string> Names(string pairs){
         var x=pairs.Split('|');var d=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
