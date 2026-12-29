@@ -11,7 +11,7 @@ function StartFixture($configuration){
  foreach($pair in @(@('version','6'),@('attemptProtocol','1'),@('state','open'),@('session',$token),@('directory',$session),@('projectKey',$key),@('projectName',$settings.projectName),@('projectType','DesktopCloud'),@('projectPath',$settings.projectPath))){$manifest.DocumentElement.SetAttribute($pair[0],[string]$pair[1])}
  $manifest.Save((Join-Path $session 'manifest.xml'))
  $job=Start-Job -ArgumentList $session -ScriptBlock {
-  param($folder);$end=[DateTime]::UtcNow.AddSeconds(40)
+  param($folder);$end=[DateTime]::UtcNow.AddSeconds(600)
   while([DateTime]::UtcNow -lt $end){
    foreach($file in Get-ChildItem -LiteralPath $folder -Filter '*.request.xml'){
     $c=([xml][IO.File]::ReadAllText($file.FullName)).DocumentElement

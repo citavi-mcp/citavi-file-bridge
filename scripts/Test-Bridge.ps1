@@ -164,7 +164,7 @@ if(!$C5Only){
 
 if($Parallel){
  # Longest suites first, small ones fill the gaps at the end. This changes the start order only, the report keeps the original one.
- $longest='G4Session','G4FaultControl','G4Worker*','MatrixSeed*','C101ExtendedTests','C5PlanTests-*','G4TerminalCompletion-*','C5MatrixWorkflow-*',
+ $longest='G4Session','C5PlanTests-*','C101ExtendedTests','MatrixSeed*','G4FaultControl','G4Worker*','G4TerminalCompletion-*','C5MatrixWorkflow-*',
           'CloudAttachmentPrototype','ImportRun','C5OriginalMode','Compilation','ClientProtocol','DispatchProtocol'
  $scheduled=$jobs | Sort-Object @{Expression={
   $name=$_.Name;$rank=0
