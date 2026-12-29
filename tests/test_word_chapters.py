@@ -8,7 +8,7 @@ import xml.etree.ElementTree as E
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
-from plan_word_chapters import ReferenceMatcher, GermanLegalNumbering, W, payload_entries, plan_chapters, numbering_properties, safe_xml
+from plan_word_chapters import ReferenceMatcher, GermanLegalNumbering, W, payload_entries, plan_chapters, numbering_properties, safe_xml, binding_issue
 
 
 def snapshot(records):
@@ -468,6 +468,23 @@ class ExternalWordRegressionTests(unittest.TestCase):
         E.SubElement(num,W+'numId').set(W+'val','999')
         with self.assertRaisesRegex(ValueError,'unsupported numbering definition'):
             self.plan([p('Grundlagen','H1'),paragraph,citation()])
+
+
+class BindingTests(unittest.TestCase):
+    """The same rules as in the adapter's copy of the planner."""
+
+    def test_cloud_binding_is_compared_by_its_key(self):
+        self.assertEqual(binding_issue(['CloudProjectKey=abc123; ProjectName=Work'], 'abc123'), '')
+
+    def test_foreign_missing_double_and_other_case_are_refused(self):
+        for bindings in (['CloudProjectKey=other; ProjectName=Work'], ['CloudProjectKey=ABC123'], [''], [],
+                         ['CloudProjectKey=abc123; CloudProjectKey=other'],
+                         ['CloudProjectKey=abc123', 'CloudProjectKey=abc123']):
+            with self.subTest(bindings=bindings):
+                self.assertTrue(binding_issue(bindings, 'abc123'))
+
+    def test_local_path_binding_is_unchanged(self):
+        self.assertEqual(binding_issue(['c:\\synthetic\\test.ctv6'], 'C:\\Synthetic\\Test.ctv6'), '')
 
 
 if __name__=='__main__':unittest.main()
