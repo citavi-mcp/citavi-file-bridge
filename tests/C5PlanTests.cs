@@ -2177,6 +2177,7 @@ class C5PlanTests {
   Tuple.Create("Rc19Regressions",(Action)Rc19Regressions,4),
   Tuple.Create("Rc20Regressions",(Action)Rc20Regressions,33),
   Tuple.Create("V0611",(Action)V0611,18),
+  Tuple.Create("StepStates",(Action)StepStates,8),
   Tuple.Create("N1NumberingType",(Action)N1NumberingType,28),
   Tuple.Create("N2FailedComposite",(Action)N2FailedComposite,3),
   Tuple.Create("N3UnsavedPlan",(Action)N3UnsavedPlan,8),
@@ -5578,6 +5579,36 @@ class C5PlanTests {
   var ev18=f18.Evidence(plan18,f18.Snapshot(),f18.MakeArchive("rc19-valid-rc18.ctv6archive"));
   f18.Save(rc18Hash,ev18);
   Check(f18.Saves==2&&!f18.Safety.PermanentSaveBlocked,"RC19 upgrade finishes valid pending 10.0-rc18 PDF import with auto CitationKey");
+ }
+ // Something else changes the project between two steps, exactly where the next step works. Each step has to look at the
+ // project again. The state the step before has reached is not enough.
+ static void StepStates(){
+  Func<Fixture,int> exports=f=>System.IO.Directory.GetFiles(f.Session,"*.step-checkpoint.xml").Length;
+  Action<Fixture,int,Action,Action> drift=delegate(Fixture f,int after,Action change,Action test){
+   bool done=false;between=delegate{if(!done&&exports(f)==after){done=true;change();}};
+   try{test();}finally{between=delegate{};}
+   Check(done,"the change came between the two steps");
+  };
+  foreach(string op in new[]{"rename-person","replace-reference-persons","set-reference-periodical"}){
+   var f=new Fixture();var p=f.P;var r=f.R;r.ReferenceType=ReferenceType.JournalArticle;
+   var author=p.Persons.Add("Before","Alice");r.Authors.Add(author);var target=p.Persons.Add("Target","Tina");var stranger=p.Persons.Add("Stranger","Sam");
+   var first=p.Periodicals.Add("First");var second=p.Periodicals.Add("Second");var third=p.Periodicals.Add("Third");r.Periodical=first;
+   string step=op=="rename-person"?"<people operation='rename-person' maximumAffectedReferences='10' personId='"+author.Id+"' LastName='New' FirstName='Alice'/>":
+    op=="replace-reference-persons"?"<people operation='replace-reference-persons' maximumAffectedReferences='10' role='Authors' referenceId='"+r.Id+"'><person id='"+target.Id+"'/></people>":
+    "<relations operation='set-reference-periodical' maximumAffectedReferences='10' referenceId='"+r.Id+"' periodicalId='"+second.Id+"'/>";
+   Action foreign=delegate{if(op=="rename-person")author.LastName="Foreign";else if(op=="replace-reference-persons"){r.Authors.Clear();r.Authors.Add(stranger);}else r.Periodical=third;};
+   string plan="<proposal operation='composite-plan'><step operation='apply-batch'><change id='"+r.Id+"' field='Year'><value>2025</value></change></step><step operation='"+op+"'>"+step+"</step></proposal>";
+   XmlElement reply=null;drift(f,2,foreign,delegate{reply=Go(f,plan);});
+   Check(reply.GetAttribute("ok")=="false"&&!reply.HasAttribute("rolledBackCleanly")&&f.Safety.ComparisonRequired&&f.Saves==0,op+" a foreign change at the target of the next step stops the plan "+reply.InnerText);
+   Reject(delegate{f.Safety.RequireMutation();},op+" writing stays closed after the foreign change");
+  }
+  var g=new Fixture();
+  var applied=Go(g,"<proposal operation='composite-plan'><step operation='import-record'><record type='Book' metadataOnly='true'><field name='Title'>Imported</field></record></step><step operation='apply-batch'><change id='"+g.R.Id+"' field='Year'><value>2025</value></change></step></proposal>");
+  Check(applied.GetAttribute("ok")=="true","import and change applied "+applied.InnerText);int taken=exports(g);
+  var imported=g.P.References.Single(x=>x.Title=="Imported");XmlElement undone=null;
+  drift(g,taken+3,delegate{imported.Notes="Foreign note";},delegate{undone=Undo(g,"undo-composite",applied);});
+  Check(undone.GetAttribute("ok")=="false"&&g.P.References.Any(x=>x.Notes=="Foreign note")&&g.Safety.ComparisonRequired,"undo never deletes an imported title that something else has changed "+undone.InnerText);
+  Check(taken==4,"every step looks at the project before and after its change");
  }
  static void V0611(){
   var f=new Fixture();var p=f.P;var r=f.R;

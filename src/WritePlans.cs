@@ -3202,7 +3202,7 @@ public static class CitaviWritePlans {
             throw new InvalidOperationException("Gepruefter passender Archivbeleg fehlt.");
         RequireArchiveFreshness(proof,now,isBeginSave);
         string path=CloudAttachmentUpload.LocalPath(proof.GetAttribute("archivePath"),"archive");
-        var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,CitaviPdfImport.HashBuffer);
         try{
             using(var hash=System.Security.Cryptography.SHA256.Create())if(BitConverter.ToString(hash.ComputeHash(stream)).Replace("-","").ToLowerInvariant()!=proof.GetAttribute("archiveSha256"))throw new InvalidOperationException("Archivdatei stimmt nicht mit Pruefbeleg ueberein.");
             return stream;
@@ -3217,7 +3217,7 @@ public static class CitaviWritePlans {
         RequireArchiveFreshness(proof,now,isBeginSave);
         XmlElement contentSnap=archiveContentSnapshot??expectedSnapshot;
         var expected=ReferenceIds(contentSnap);var actual=new HashSet<string>(proof.SelectNodes("references/reference").Cast<XmlElement>().Select(x=>x.GetAttribute("id")),StringComparer.Ordinal);int count;if(!Int32.TryParse(proof.GetAttribute("referenceCount"),System.Globalization.NumberStyles.Integer,System.Globalization.CultureInfo.InvariantCulture,out count)||count!=expected.Count||actual.Count!=count||proof.SelectNodes("references/reference").Count!=count||!actual.SetEquals(expected))throw new InvalidOperationException("Archiv-Titelzahl oder IDs abweichend.");
-        string path=CloudAttachmentUpload.LocalPath(proof.GetAttribute("archivePath"),"archive");var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        string path=CloudAttachmentUpload.LocalPath(proof.GetAttribute("archivePath"),"archive");var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,CitaviPdfImport.HashBuffer);
         try{
             using(var hash=System.Security.Cryptography.SHA256.Create())if(BitConverter.ToString(hash.ComputeHash(stream)).Replace("-","").ToLowerInvariant()!=proof.GetAttribute("archiveSha256"))throw new InvalidOperationException("Archivdatei stimmt nicht mit Pruefbeleg ueberein.");
             VerifyArchiveZipSqlite(stream,proof,plan,contentSnap,now,runtimeRoot);
