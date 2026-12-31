@@ -37,7 +37,7 @@ SOFTWARE.
 public static class CitaviMacro
 {
     public const string ImplementationVersion = "10.1-rc15";
-    public const string BridgeVersion = "1.4.2";
+    public const string BridgeVersion = "1.5.0";
     public const string Root = {{BRIDGE_ROOT_LITERAL}};
     public const string AllowedPath = {{PROJECT_PATH_LITERAL}};
     public const string AllowedName = {{PROJECT_NAME_LITERAL}};
@@ -1593,7 +1593,6 @@ public sealed class BridgeWindow {
     readonly Button[] levels=new Button[3];
     readonly Queue<string> events=new Queue<string>();
     readonly string release,projectName;
-    readonly bool originalProject;
     bool connected,blocked,review,missingSafety,busy,changing;
     string lastCode="–",operation="",title="",pending="",lastPhase="-";
     Button Push(string text,int x,int y,int width){return Push(form,new Button(),text,x,y,width);}
@@ -1765,7 +1764,7 @@ public sealed class BridgeWindow {
             blocked?"Speichern ist gesperrt, weil ein Upload oder Speichern ungeklärt blieb. Prüfe die letzten Änderungen in Citavi und sag der KI: «Hebe die Speichersperre auf.»":
             review?"Der Projektstand ist noch ungeprüft oder wurde ausserhalb geändert. Sag der KI: «Gleiche den Projektstand neu ab.»":
             !Writes.Enabled?"Diese Verbindung ist nur zum Lesen eingerichtet. PDF-Inhalte gibst du separat frei.":
-            selected==0?(originalProject?"Änderungen sind aus. Wähle unten, wie lange du Änderungen am Original erlauben möchtest.":"Änderungen sind aus. Wähle die Dauer der Schreibfreigabe."):
+            selected==0?"Änderungen sind aus. Wähle unten, wie lange die KI das Projekt ändern darf.":
             (Each.Checked?"Jede Änderung bestätigst du hier. ":"Änderungen laufen ohne Rückfrage, ausser beim Löschen von Anhängen. ")+(selected==1?"Die Freigabe endet nach dem Speichern oder dem Neuabgleich.":"Die Freigabe endet beim Schliessen, nach Fehlern auch früher.");
         reason.ForeColor=Ink(locked||review?0xffcc76:0xc8d6df);
         reason.BackColor=Ink(locked||review?0x352b19:0x262d33);
@@ -1852,7 +1851,7 @@ public sealed class BridgeWindow {
             "\r\nProtokoll\r\n"+String.Join("\r\n",events.ToArray());
     }
     public BridgeWindow(Form window,string name,string path,string key,string session,int count,bool cloud,bool writable,bool original,string version){
-        form=window;release=version;projectName=name;originalProject=original;Approval=new WriteApproval(Ask);
+        form=window;release=version;projectName=name;Approval=new WriteApproval(Ask);
         form.SuspendLayout();form.AutoScaleMode=AutoScaleMode.None;form.AutoScroll=true;
         form.FormBorderStyle=FormBorderStyle.FixedDialog;form.MaximizeBox=false;form.MinimizeBox=true;
         form.ShowIcon=false;form.StartPosition=FormStartPosition.CenterScreen;form.BackColor=Ink(0x1e1e1e);
@@ -1860,7 +1859,7 @@ public sealed class BridgeWindow {
         using(var g=form.CreateGraphics())scale=Math.Max(1f,g.DpiX/96f);
         form.ClientSize=new System.Drawing.Size(Math.Min(Px(560),area.Width-Px(36)),Math.Min(Px(674),area.Height-Px(56)));
         form.AutoScrollMinSize=new System.Drawing.Size(Px(560),Px(674));
-        string kind=!cloud?(!writable?"Lokal · Nur lesen":original?"Lokal · Original":"Lokale Testkopie"):original?"Cloud · Original":writable?"Cloud · Testprojekt":"Cloud · Nur lesen";
+        string kind=!cloud?(!writable?"Lokal · Nur lesen":original?"Lokal · Lesen und ändern":"Lokale Testkopie"):original?"Cloud · Lesen und ändern":writable?"Cloud · Testprojekt":"Cloud · Nur lesen";
         form.Text="Citavi Bridge  "+version;
         details="Projekt    "+name+"\r\nModus    "+kind+"\r\nVersion    "+version+"\r\n\r\nProjektpfad\r\n"+path+"\r\n\r\nProjektschlüssel\r\n"+key+"\r\n\r\nSitzung\r\n"+session;
         Caption(form,name,24,14,381,32,20,0xf5f5f5,true);
@@ -2056,6 +2055,13 @@ public static class CitaviPdfImport
     static readonly string[] Fields={"Title","Subtitle","TitleSupplement","Year","Date","Edition","PageRange","PageCount","PlaceOfPublication","Isbn","Doi","Volume","Number","Notes","OnlineAddress","AccessDate","Date2","LanguageCode"};
     // SHA-256 asks for 4 KB at a time. With a larger buffer an archive of several hundred megabytes takes a third of the time.
     internal const int HashBuffer=65536;
+    // Each message names what the person can fix.
+    static void RequireSource(string path,string prefix,string hash) {
+        if(!path.StartsWith(prefix,System.StringComparison.OrdinalIgnoreCase))
+            throw new System.InvalidOperationException("Die Datei liegt nicht im Importordner. Kopiere sie nach "+prefix.TrimEnd('\\')+" und gib diesen Pfad an. Angegeben: "+path);
+        if(!System.IO.File.Exists(path))throw new System.InvalidOperationException("Die Datei fehlt: "+path);
+        if(Hash(path)!=hash)throw new System.InvalidOperationException("Der angegebene SHA-256 passt nicht zur Datei: "+path);
+    }
     public static string Hash(string path) {
         using(var sha=System.Security.Cryptography.SHA256.Create())using(var file=new System.IO.FileStream(path,System.IO.FileMode.Open,System.IO.FileAccess.Read,System.IO.FileShare.Read,HashBuffer))
             return System.BitConverter.ToString(sha.ComputeHash(file)).Replace("-","").ToLowerInvariant();
@@ -2220,8 +2226,7 @@ public static class CitaviPdfImport
             var sourcePrefix=CloudAttachmentUpload.LocalPath(sourceRoot,"source root").TrimEnd('\\')+"\\";
             foreach(var file in files){
                 string path=CloudAttachmentUpload.LocalPath(file.GetAttribute("source"),"source PDF"),hash=file.GetAttribute("sha256");
-                if(!path.StartsWith(sourcePrefix,System.StringComparison.OrdinalIgnoreCase)||!System.IO.File.Exists(path)||Hash(path)!=hash)
-                    throw new System.InvalidOperationException("PDF-Pfad oder SHA256 stimmt nicht: "+path);
+                RequireSource(path,sourcePrefix,hash);
                 if(!fileHashes.Add(hash))throw new System.InvalidOperationException("Dieselbe PDF ist im Import mehrfach enthalten.");
                 using(var input=System.IO.File.OpenRead(path))CloudAttachmentUpload.ValidateHeader(input,path,existingId!="");
             }
@@ -2327,7 +2332,7 @@ public static class CitaviPdfImport
         if(files.Length==0 && record.GetAttribute("container")!="true" && record.GetAttribute("metadataOnly")!="true")throw new System.Exception("PDF-Anhang fehlt.");
         foreach(var file in files){
             string path=CloudAttachmentUpload.LocalPath(file.GetAttribute("source"),"source PDF"),hash=file.GetAttribute("sha256");
-            if(!path.StartsWith(sourcePrefix,System.StringComparison.OrdinalIgnoreCase)||!System.IO.File.Exists(path)||Hash(path)!=hash)throw new System.Exception("PDF-Pfad oder SHA256 stimmt nicht: "+path);
+            RequireSource(path,sourcePrefix,hash);
             if(!fileHashes.Add(hash))throw new Exception("Dieselbe PDF ist im Import mehrfach enthalten.");
             using(var input=System.IO.File.OpenRead(path))CloudAttachmentUpload.ValidateHeader(input,path,existingId!="");
         }
@@ -3324,23 +3329,29 @@ public sealed class CloudWriteSafety {
         var command=(XmlElement)ActiveAttempt(S.GetAttribute("activePlanHash")).SelectSingleNode("/writeAttempt/writePlan/command");
         return command!=null&&!CitaviWritePlans.HasPdfUpload(command)&&!CitaviWritePlans.HasImportRecord(command);
     }
-    // Explicit operator-initiated rebaseline after legitimate external UI edits.
-    // Never clears PermanentSaveBlocked, never bypasses unfinished/unsaved plans, and always preserves prior safety-plan-<oldId>.xml.
-    public void RebaselineAfterExternalEdits(XmlDocument plan,string expectedSha256){
+    // Everything about the earlier state that refuses a new one. Changes nothing, so a refusal keeps the write permission.
+    // A project that was never written to has no earlier state. The verified archive then gives it the first one.
+    internal void RequireRebaselineAllowed(){
         RequireState();
         if(PermanentSaveBlocked)throw new InvalidOperationException("Dauersperre kann nicht durch Neuabgleich aufgehoben werden.");
+        if(InitialPlanBinding)return;
         if(PlanId=="")throw new InvalidOperationException("Kein bestehender Planstand fuer Neuabgleich vorhanden.");
         if(S.GetAttribute("pendingCommitPlanId")==PlanId)throw new InvalidOperationException("Offener Plan-Commit vorhanden; Neuabgleich nicht zulaessig.");
         ValidatePlan();
         string outcome=S.GetAttribute("activeOutcome");
         bool canRebaseline=(outcome=="saved-sdk"&&S.GetAttribute("saveAttempted")=="true")||outcome=="failed-or-unknown"||outcome=="recovered-exact"||outcome=="rebaselined"||UnsavedPlanOfEarlierProcess();
         if(!canRebaseline)throw new InvalidOperationException("Neuabgleich nur nach vollstaendig gespeichertem Plan (saved-sdk) oder geklaertem Nicht-Import-Abbruch zulaessig.");
+    }
+    // Explicit operator-initiated rebaseline after legitimate external UI edits.
+    // Never clears PermanentSaveBlocked, never bypasses unfinished/unsaved plans, and always preserves prior safety-plan-<oldId>.xml.
+    public void RebaselineAfterExternalEdits(XmlDocument plan,string expectedSha256){
+        RequireRebaselineAllowed();
         var p=plan==null?null:plan.DocumentElement;Guid id;
         if(p==null||p.Name!="comparisonPlan"||!Guid.TryParseExact(p.GetAttribute("id"),"N",out id)||p.GetAttribute("projectKey")!=key||p.GetAttribute("projectPath")!=projectPath||p.SelectNodes("CitaviExchangeData").Count!=1)throw new InvalidOperationException("Gepruefter Plan passt nicht zum Projekt.");
         string hash=TextHash(plan.OuterXml);if(hash!=expectedSha256)throw new InvalidOperationException("Plan-SHA256 stimmt nicht.");
         string oldPlanId=PlanId;
         string file=Path.Combine(directory,"safety-plan.xml");
-        PreserveReplacedPlan(file);
+        if(oldPlanId!="")PreserveReplacedPlan(file);
         CitaviMacro.AtomicSave(plan,file);
         S.SetAttribute("planId",p.GetAttribute("id"));S.SetAttribute("planFileSha256",CitaviPdfImport.Hash(file));
         S.RemoveAttribute("preCommitPlanId");S.RemoveAttribute("preCommitPlanSha256");
@@ -3349,17 +3360,22 @@ public sealed class CloudWriteSafety {
         S.SetAttribute("activeOutcome","rebaselined");
         S.SetAttribute("comparisonRequired","false");ClearSafetyReasonOnSuccess();S.SetAttribute("comparisonKind","archive-verified-rebaseline");
         S.SetAttribute("comparedUtc",DateTime.UtcNow.ToString("o"));S.SetAttribute("comparisonProcessIdentity",processIdentity);
-        S.SetAttribute("rebaselinedFromPlanId",oldPlanId);S.SetAttribute("rebaselinedUtc",DateTime.UtcNow.ToString("o"));
+        if(oldPlanId!="")S.SetAttribute("rebaselinedFromPlanId",oldPlanId);
+        S.SetAttribute("rebaselinedUtc",DateTime.UtcNow.ToString("o"));
         Save();
+    }
+    // Everything about the earlier state that keeps the lock. Known before the person is asked.
+    internal void RequireClearanceAllowed(){
+        RequireState();
+        if(!PermanentSaveBlocked)throw new InvalidOperationException("Keine Dauersperre aktiv.");
+        if(PlanId!=""&&S.GetAttribute("pendingCommitPlanId")==PlanId)throw new InvalidOperationException("Offener Plan-Commit vorhanden; Aufhebung der Dauersperre nicht zulaessig.");
+        if(PlanId!="")ValidatePlan();
     }
     // Explicit, operator-initiated, archive-verified clearance of PermanentSaveBlocked.
     // Caller (WritePlans.Rebaseline) MUST already have verified: live upload tasks clean,
     // fresh <24h .ctv6archive matching currentSnapshot 1:1, and active import-record state verified without duplicates/mismatches.
     public void ClearPermanentSaveBlockAndRebaseline(XmlDocument plan,string expectedSha256,string receiptsRoot=null){
-        RequireState();
-        if(!PermanentSaveBlocked)throw new InvalidOperationException("Keine Dauersperre aktiv.");
-        if(PlanId!=""&&S.GetAttribute("pendingCommitPlanId")==PlanId)throw new InvalidOperationException("Offener Plan-Commit vorhanden; Aufhebung der Dauersperre nicht zulaessig.");
-        if(PlanId!="")ValidatePlan();
+        RequireClearanceAllowed();
         var p=plan==null?null:plan.DocumentElement;Guid id;
         if(p==null||p.Name!="comparisonPlan"||!Guid.TryParseExact(p.GetAttribute("id"),"N",out id)||p.GetAttribute("projectKey")!=key||p.GetAttribute("projectPath")!=projectPath||p.SelectNodes("CitaviExchangeData").Count!=1)throw new InvalidOperationException("Gepruefter Plan passt nicht zum Projekt.");
         string hash=TextHash(plan.OuterXml);if(hash!=expectedSha256)throw new InvalidOperationException("Plan-SHA256 stimmt nicht.");

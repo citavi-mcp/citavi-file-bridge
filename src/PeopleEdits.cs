@@ -201,6 +201,12 @@ public static class CitaviPeople {
         if(abbr!="")plan.SetAttribute("Abbreviation",abbr);
         return d;
     }
+    // Undoing an edit restores every field but leaves a new modification date. DeletionMetadata lists all fields with content.
+    static bool SameContent(XmlElement now,XmlElement then){
+        var pair=new[]{(XmlElement)now.CloneNode(true),(XmlElement)then.CloneNode(true)};
+        foreach(var e in pair){e.RemoveAttribute("ModifiedOn");e.RemoveAttribute("ModifiedBy");}
+        return Same(pair[0],pair[1]);
+    }
     internal static Person VerifyCreatedPerson(Project p,XmlElement old){
         var plan=old["personPlan"];
         if(old.GetAttribute("operation")!="create-person"||old.GetAttribute("state")!="applied"||
@@ -210,7 +216,7 @@ public static class CitaviPeople {
         var person=PersonById(p,old.GetAttribute("createdPersonId"));
         if(person.Protected||person.EntityLinks.Any()||person.IsOrganization!=(plan.GetAttribute("IsOrganization")=="true")||
            (person.Abbreviation??"")!=plan.GetAttribute("Abbreviation")||(person.FirstName??"")!=plan.GetAttribute("FirstName")||person.LastName!=plan.GetAttribute("LastName")||
-           !Same(DeletionMetadata(old.OwnerDocument,person,"person"),old["created"]["person"])||
+           !SameContent(DeletionMetadata(old.OwnerDocument,person,"person"),old["created"]["person"])||
            p.References.Any(r=>Roles.Any(role=>Collection(r,role).Any(x=>x.Id==person.Id)))||
            p.SeriesTitles.Any(s=>s.Editors.Any(x=>x.Id==person.Id)))
             throw new InvalidOperationException("Neu angelegte Person veraendert, geschuetzt oder inzwischen verknuepft.");

@@ -1,12 +1,12 @@
 {
     "version":  "10.1-rc15",
     "scope":  "release-candidate-10.1",
-    "coreSha256": "93b5f37500517dea92e130ec9c1622bca1704b7ba435687d8c243989126cbeab",
+    "coreSha256": "933f0b22a462cd4e40ef4fcec2eb2df4543a1ad7be7a7a2d107b48f111226929",
     "uploadSha256":  "ab807cf2c7cd9ae3b216e9d80e1d6777900f4e26fb5fbd33b14d8733856a717d",
-    "peopleSha256":  "439ba1470eeaeefb9a74b71527f5931750461df38b88ab6b2259b9704353a41b",
-    "relationSha256":  "5aaba8f4955d5f20bf39f842f68a99211c3cba57dcf7d565064c0cd994597a06",
+    "peopleSha256":  "77a2b66c3213cee1f2a9c99bee7f142cbb1666e8de35abf7d321ca1ddd155013",
+    "relationSha256":  "e647a4941dd2d60a718d79231c8cf73ced96e234d32c93d555fdf0aad02ef729",
     "readInspectSha256":  "f898f6a5472c968e93df7147a30b3a35b097e90faf946fc89ba842ad62dcb727",
     "knowledgePdfSha256":  "f09a7a8ee27ff8cd22678a3fd9de9aaa020ea25d756a76dcc77bd93fb2a75e09",
     "organizeStyleSha256":  "d9a8c21138f33a1cc4ef4e5d470880f901d7d41e6f4bacd54b5b46468e8aaff1",
-    "plansSha256": "a9120311e62c3d8b6bd7de6e8f30e591bd486542cd99fb356298b1eed773690e"
+    "plansSha256": "fcf1750417acb319b9d061f0d14d6affb4b8e87ab6dc312ec8a8e0aef2534b30"
 }

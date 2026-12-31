@@ -10,11 +10,11 @@
 
 ## Optionaler Fenstermodus für das Add-on
 
-In 1.4.2 startet **Extras → Citavi Bridge verbinden…** wie bisher mit gesperrtem Hauptfenster. Wer beim Klick die Umschalttaste hält, kann im Bestätigungsdialog einmalig den Testmodus starten. Probiere das zuerst mit einem entbehrlichen Projekt aus. Beim Schreiben sind die Citavi-Fenster gesperrt. Bestehende Pläne nach manuellen Änderungen verwerfen und neu vorbereiten. Beim Schliessen der Verbindung endet die Auswahl. Das Makro bleibt modal.
+In 1.5.0 startet **Extras → Citavi Bridge verbinden…** wie bisher mit gesperrtem Hauptfenster. Wer beim Klick die Umschalttaste hält, kann im Bestätigungsdialog einmalig den Testmodus starten. Probiere das zuerst mit einem entbehrlichen Projekt aus. Beim Schreiben sind die Citavi-Fenster gesperrt. Bestehende Pläne nach manuellen Änderungen verwerfen und neu vorbereiten. Beim Schliessen der Verbindung endet die Auswahl. Das Makro bleibt modal.
 
 ## Lokales Projekt oder Cloud-Projekt?
 
-Wähle nach der Installation des Add-ons **Extras → Citavi Bridge verbinden…** und bei der ersten Einrichtung **Neues Projekt einrichten**. Eine vorhandene Verbindung startest du mit **Bestehende Verbindung öffnen**. Die Projektauswahl gibt keine Schreibrechte.
+Wähle nach der Installation des Add-ons **Extras → Citavi Bridge verbinden…** und bei der ersten Einrichtung **Neues Projekt einrichten**. Eine vorhandene Verbindung wählst du in der Liste und startest sie mit **Öffnen**. Die Projektauswahl gibt keine Schreibrechte.
 
 Für lokale Projekte auf einem festen Laufwerk gibt es `LocalReadOnly` und `LocalWrites`. Cloud-Projekte verwenden `readonly`, `CloudTestWrites` oder `CloudOriginalWrites`. `LocalWrites` ist **experimentell**: Der Praxistest mit einer echten `.ctv6` steht noch aus, deshalb nur eine Kopie verwenden. Auch in der Cloud für erste Versuche mit Änderungen ein separates Testprojekt verwenden. Das Entwicklungsprofil `LocalTest` bleibt vom MCP-Adapter ausgeschlossen.
 
@@ -49,7 +49,7 @@ Nenne die Versionen von Citavi und der Brücke, die Startvariante, den Modus und
 
 ## Für Entwicklerinnen und Entwickler
 
-Der Quellstand 1.4.2 verwendet das Planformat `10.1-rc15`. Die acht Quellmodule stehen in [src/core-version.json](src/core-version.json). Das [MCP-Repository](https://github.com/citavi-mcp/citavi-bridge-mcp) bindet die Brücke über Tag, Commit und SHA-256 ein. Es enthält Adapter, Installer, Paketgenerator und Installationsanleitungen.
+Der Quellstand 1.5.0 verwendet das Planformat `10.1-rc15`. Die acht Quellmodule stehen in [src/core-version.json](src/core-version.json). Das [MCP-Repository](https://github.com/citavi-mcp/citavi-bridge-mcp) bindet die Brücke über Tag, Commit und SHA-256 ein. Es enthält Adapter, Installer, Paketgenerator und Installationsanleitungen.
 
 Für die synthetischen Tests sind eine lokale Citavi-7-Installation und Windows PowerShell 5.1 erforderlich. Verwende einen kurzen, neuen temporären Testpfad.
 

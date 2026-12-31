@@ -20,7 +20,7 @@
   <a href="#hilfe-und-fehlermeldungen">Hilfe</a>
 </p>
 
-**[Version 1.4.2](https://github.com/citavi-mcp/citavi-bridge-mcp/releases/tag/v1.4.2) · Citavi 7.5 für Windows · [Neu in dieser Version](https://github.com/citavi-mcp/citavi-bridge-mcp/blob/main/docs/HISTORIE.md#neu-in-142)**
+**[Version 1.5.0](https://github.com/citavi-mcp/citavi-bridge-mcp/releases/tag/v1.5.0) · Citavi 7.5 für Windows · [Neu in dieser Version](https://github.com/citavi-mcp/citavi-bridge-mcp/blob/main/docs/HISTORIE.md#neu-in-150)**
 
 [Bestehende Verbindung aktualisieren](https://github.com/citavi-mcp/citavi-bridge-mcp/blob/main/docs/KI-EINRICHTUNG.md#update-und-hilfe) · Verwende Add-on oder Makro und Desktop-Erweiterung aus demselben Paket. Frage die KI mit `index_status` nach der Schemaversion. Bei einem älteren Index als Schema 5 aktualisiert `sync_index` die lokale Suche.
 
@@ -35,7 +35,7 @@ Die Brücke läuft in Citavi und verbindet genau ein geöffnetes Projekt mit dem
 
 ## Lokales Projekt oder Cloud-Projekt?
 
-Wähle nach der Installation des Add-ons **Extras → Citavi Bridge verbinden…** und bei der ersten Einrichtung **Neues Projekt einrichten**. Eine vorhandene Verbindung startest du mit **Bestehende Verbindung öffnen**. Die Projektauswahl gibt keine Schreibrechte.
+Wähle nach der Installation des Add-ons **Extras → Citavi Bridge verbinden…** und bei der ersten Einrichtung **Neues Projekt einrichten**. Eine vorhandene Verbindung wählst du in der Liste und startest sie mit **Öffnen**. Die Projektauswahl gibt keine Schreibrechte.
 
 Für lokale Projekte auf einem festen Laufwerk gibt es `LocalReadOnly` und `LocalWrites`. Cloud-Projekte verwenden `readonly`, `CloudTestWrites` oder `CloudOriginalWrites`. `LocalWrites` ist **experimentell**: Der Praxistest mit einer echten `.ctv6` steht noch aus, deshalb nur eine Kopie verwenden. Auch in der Cloud für erste Versuche mit Änderungen ein separates Testprojekt verwenden. Das Entwicklungsprofil `LocalTest` bleibt vom MCP-Adapter ausgeschlossen.
 
@@ -65,9 +65,9 @@ Ist das Häkchen gesetzt, zeigt das Fenster vor jeder Änderung den ganzen Plan 
 
 ## Mit welcher Citavi-Version wurde die Brücke getestet?
 
-Citavi Bridge **1.4.2** wurde mit **Citavi 7.5.0.3 für Windows** entwickelt. Die automatisierten Tests für die lokalen Modi verwenden die Programmierschnittstelle (SDK) dieser Version und eigens erstellte Testdaten. Für andere Citavi-Versionen ist die Kompatibilität nicht bestätigt.
+Citavi Bridge **1.5.0** wurde mit **Citavi 7.5.0.3 für Windows** entwickelt. Die automatisierten Tests für die lokalen Modi verwenden die Programmierschnittstelle (SDK) dieser Version und eigens erstellte Testdaten. Für andere Citavi-Versionen ist die Kompatibilität nicht bestätigt.
 
-Die Neuerungen von 1.4.2 sind nur mit automatischen Tests geprüft, noch nicht in einem laufenden Citavi. Mit 1.4.1 in Citavi 7.5.0.3 an einem echten Cloud-Projekt erprobt: Verbindung nach dem Update ohne Neustart der Erweiterung aktualisieren, verbinden, Suchindex aufbauen und Stand vergleichen. Die Neuerungen von 1.4.0 sind nur mit automatischen Tests geprüft, noch nicht in einem laufenden Citavi. Version 1.3.1 ist in Citavi 7.5.0.3 mit einem echten Cloud-Projekt im Einsatz erprobt: verbinden, lesen, PDF-Text lesen, sichern sowie Titel, Personen, Reihen und Zeitschriften ändern und speichern. Dort noch nicht erprobt: Änderungen zurücknehmen, PDF anhängen, lokale Projekte, Start über das Makro, der Testmodus und die Nachfrage bei geänderter Python-Umgebung.
+In Citavi 7.5.0.3 erprobt ist Version 1.4.2. In einem Testprojekt in der Cloud: Titel, Personen, Reihen, Zeitschriften, Kategorien, Zitate und Aufgaben ändern, Titel importieren, PDF anhängen und entfernen, sichern, Änderungen zurücknehmen und der Kapitelabgleich. In einem echten Cloud-Projekt: nur lesen, auch PDF-Text und Prüflisten. Die Neuerungen von 1.5.0 sind mit automatischen Tests geprüft, noch nicht in einem laufenden Citavi. Noch mit keiner Version erprobt: lokale Projekte, der Start über das Makro, der Testmodus und die Bestätigung jeder einzelnen Änderung.
 
 **Lokaler Schreibmodus (experimentell)** · Verwende `LocalWrites` nur mit einer Kopie deines Projekts. Im Test für 1.3.1 wurde das Speichern simuliert. Der Praxistest mit einer lokalen Datei (`.ctv6`) steht noch aus. Er umfasst das Speichern, Schliessen, erneute Öffnen und Rückgängigmachen einer Änderung in Citavi.
 

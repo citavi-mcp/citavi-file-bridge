@@ -171,7 +171,7 @@ foreach ($mode in 'readonly','CloudTestWrites','CloudOriginalWrites','LocalTest'
         }
         $checks++
         if ($mode -in 'LocalReadOnly','LocalWrites') {
-            $label = if ($writable) { 'Original' } else { 'Nur lesen' }
+            $label = if ($writable) { 'Lesen und *ndern' } else { 'Nur lesen' }
             if (!($form.Controls | Where-Object { $_.Text -like "Lokal * $label */*" })) {
                 throw "Incorrect local mode label: $mode"
             }

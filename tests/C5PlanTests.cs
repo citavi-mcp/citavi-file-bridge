@@ -1931,9 +1931,113 @@ class C5PlanTests {
   var b=Doc("<bundle/>").DocumentElement;if(clear)b.SetAttribute("clear","true");b.AppendChild(b.OwnerDocument.ImportNode(evidence,true));
   return Send(f,"rebaseline-write-state",b,null);
  }
+ // The SDK sets this date itself. A test of a few milliseconds could stay within the same second.
+ static void Later(CitaviEntity e){typeof(CitaviEntity).GetProperty("ModifiedOn").GetSetMethod(true).Invoke(e,new object[]{e.ModifiedOn.AddMinutes(1)});}
+ // 1.5.0: what the test in the running Citavi had found.
+ static void V143(){
+  Func<XmlElement,bool> ok=r=>r.GetAttribute("ok")=="true";
+  // A new project gets its first state from the verified archive. The next change needs no archive of its own.
+  var f=new Fixture();var status=Send(f,"status",null,null);
+  Check(status.GetAttribute("initialPlanBinding")=="true","V143 fixture without an earlier state");
+  var first=RebaselineOrder(f);status=Send(f,"status",null,null);
+  Check(first.GetAttribute("adoptedChanges")=="false"&&first["drift"]==null,"V143 a first state has nothing to compare with "+first.OuterXml);
+  Check(ok(first)&&f.Safety.PlanId!=""&&!f.Safety.ComparisonRequired&&f.Safety.ComparisonKind=="archive-verified-rebaseline"&&status.GetAttribute("initialPlanBinding")=="false"&&status.GetAttribute("archiveAnchorValid")=="true","V143 first state from the archive "+first.InnerText);
+  Check(f.R.Title=="Before"&&f.Saves==0,"V143 the first state changes nothing in the project");
+  Func<string,XmlElement> change=proposal=>{
+   var prep=Send(f,"prepare-write-plan",Doc(proposal).DocumentElement,null);Check(ok(prep),"V143 plan "+prep.InnerText);
+   var applied=Send(f,"apply-write-plan",CitaviMacro.LoadXml(prep.GetAttribute("planFile")).DocumentElement,prep.GetAttribute("planSha256"));if(!ok(applied))return applied;
+   var saved=Send(f,"save",null,prep.GetAttribute("planSha256"));return ok(saved)?applied:saved;
+  };
+  var done=change(Change(f,"Title","After").OuterXml);Check(ok(done)&&f.R.Title=="After"&&f.Saves==1,"V143 change right after the first state "+done.InnerText);
+  // The state survives a restart like any other one.
+  f.Safety=new CloudWriteSafety(Path.Combine(f.Directory,"safety"),f.P.Key,"cloud:synthetic","v143:2");
+  Check(f.Safety.ComparisonRequired&&!f.Safety.InitialPlanBinding,"V143 a restart needs the comparison");f.Safety.Compare(f.Snapshot());Check(!f.Safety.ComparisonRequired,"V143 comparison after the restart");
+  // An archive of another state is no first state, and a refusal counts as no change.
+  var other=new Fixture();string untouched=other.Safety.StateHash;var before=other.Snapshot();
+  var evidence=other.Evidence(Doc("<writePlan><before>"+before.DocumentElement.OuterXml+"</before></writePlan>"),before,other.MakeArchive("v143.ctv6archive",null,null,false,before.DocumentElement));
+  other.R.Title="Meanwhile";var bundle=Doc("<bundle/>").DocumentElement;bundle.AppendChild(bundle.OwnerDocument.ImportNode(evidence,true));
+  var stale=Send(other,"rebaseline-write-state",bundle,null);
+  Check(!ok(stale)&&stale.GetAttribute("mutationAttempted")=="false"&&other.Safety.InitialPlanBinding&&other.Safety.StateHash==untouched,"V143 archive of another state refused "+stale.InnerText);
+  // An open plan still refuses a new state. Nothing was changed, so the permission in the window stays.
+  var open=new Fixture();Check(ok(Go(open,Change(open,"Title","Open").OuterXml,false)),"V143 open plan");string held=open.Safety.StateHash;
+  using(var form=new System.Windows.Forms.Form()){
+   var window=new BridgeWindow(form,"Synthetic","test","test","test",1,true,true,true,"Test");window.Writes.Checked=true;
+   settle=delegate(string op,bool good,bool mutated){return CitaviMacro.SettleWritePermission(window,op,good,open.Safety.PermanentSaveBlocked,open.Safety.ComparisonRequired,mutated,open.Safety.UnsavedPlan);};
+   try{
+    var refused=RebaselineOrder(open);
+    Check(!ok(refused)&&refused.GetAttribute("mutationAttempted")=="false"&&refused.GetAttribute("failurePhase")=="before-mutation"&&refused.InnerText.Contains("Neuabgleich nur nach")&&open.Safety.StateHash==held,"V143 refusal is no change "+refused.InnerText);
+    Check(window.Writes.Checked,"V143 a refusal without a change keeps the permission");
+    open.Safety.BlockUpload("synthetic lock");refused=RebaselineOrder(open);
+    Check(!ok(refused)&&refused.InnerText.Contains("Dauersperre")&&!window.Writes.Checked,"V143 a lock ends the permission "+refused.InnerText);
+   }finally{settle=null;}
+  }
+  // A lock that cannot be lifted is refused before the question, not after a yes.
+  foreach(bool pending in new[]{true,false}){
+   var locked=new Fixture();Check(ok(Go(locked,Change(locked,"Year","2020").OuterXml)),"V143 locked project");locked.Safety.BlockUpload("synthetic lock");
+   if(pending)((XmlElement)typeof(CloudWriteSafety).GetProperty("S",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(locked.Safety,null)).SetAttribute("pendingCommitPlanId",locked.Safety.PlanId);
+   else File.AppendAllText(Path.Combine(locked.Directory,"safety","safety-plan.xml")," ");
+   Answering(v=>true,delegate{
+    var r=RebaselineOrder(locked,true);
+    Check(!ok(r)&&shown.Count==0&&r.GetAttribute("mutationAttempted")=="false"&&r.GetAttribute("failurePhase")=="before-mutation"&&locked.Safety.PermanentSaveBlocked,"V143 no question about a lock that has to stay, pending="+pending+" "+r.OuterXml);
+   });
+  }
+  // Without its ledger a used project never counts as new.
+  var used=new Fixture();Check(ok(Go(used,Change(used,"Year","2020").OuterXml)),"V143 used project");
+  File.Delete(Path.Combine(used.Directory,"safety","cloud-write-safety.xml"));
+  used.Safety=new CloudWriteSafety(Path.Combine(used.Directory,"safety"),used.P.Key,"cloud:synthetic","v143:3");
+  Check(used.Safety.PermanentSaveBlocked&&!used.Safety.InitialPlanBinding&&!ok(RebaselineOrder(used))&&used.Safety.PermanentSaveBlocked,"V143 lost ledger stays locked");
+  // A new person or periodical can go again after an edit that was undone. An edit that stays protects it.
+  f=new Fixture();
+  var made=Go(f,"<proposal operation='create-person'><people operation='create-person' FirstName='Ada' LastName='Example'/></proposal>");Check(ok(made),"V143 person "+made.InnerText);
+  var person=f.P.Persons.Single(x=>x.Id.ToString()==made.GetAttribute("createdPersonId"));
+  var named=Go(f,"<proposal operation='rename-person'><people operation='rename-person' maximumAffectedReferences='10' personId='"+person.Id+"' LastName='Other' FirstName='Ada'/></proposal>");
+  Check(ok(named)&&person.LastName=="Other","V143 rename "+named.InnerText);
+  Check(!ok(Undo(f,"undo-persons",made))&&f.P.Persons.Contains(person),"V143 renamed person stays");
+  Check(ok(Undo(f,"undo-persons",named))&&person.LastName=="Example","V143 name back");
+  Later(person);Rebaseline(f);
+  foreach(string field in new[]{"Notes","Prefix","Suffix","MiddleName","Title","LastNameForSorting"}){
+   var property=typeof(Person).GetProperty(field);var old=property.GetValue(person,null);property.SetValue(person,"Keep",null);Rebaseline(f);
+   Check(!ok(Undo(f,"undo-persons",made))&&f.P.Persons.Contains(person),"V143 person with own "+field+" stays");property.SetValue(person,old,null);Rebaseline(f);
+  }
+  var gone=Undo(f,"undo-persons",made);Check(ok(gone)&&!f.P.Persons.Any(x=>x.Id==person.Id),"V143 created person removed after an undone edit "+gone.InnerText);
+  f=new Fixture();var journal=Go(f,Catalogue("create-periodical","<item Name='Journal'/>").OuterXml);Check(ok(journal),"V143 periodical "+journal.InnerText);
+  var periodical=f.P.Periodicals.Single();
+  var edited=Go(f,Catalogue("edit-periodicals","<item id='"+periodical.Id+"' expectedName='Journal' Name='Changed'/>").OuterXml);Check(ok(edited)&&periodical.Name=="Changed","V143 periodical edited "+edited.InnerText);
+  Check(!ok(Undo(f,"undo-relations",journal))&&f.P.Periodicals.Count==1,"V143 edited periodical stays");
+  Check(ok(Undo(f,"undo-relations",edited))&&periodical.Name=="Journal","V143 periodical name back");
+  Later(periodical);Rebaseline(f);
+  gone=Undo(f,"undo-relations",journal);Check(ok(gone)&&f.P.Periodicals.Count==0,"V143 created periodical removed after an undone edit "+gone.InnerText);
+  // Up to 1.4.2 the journal also held who changed the periodical last and when. Such a journal still works, a foreign one does not.
+  f=new Fixture();journal=Go(f,Catalogue("create-periodical","<item Name='Journal'/>").OuterXml);periodical=f.P.Periodicals.Single();
+  var written=CitaviMacro.LoadXml(Path.Combine(f.Session,journal.GetAttribute("nativeRequestId")+".relations.xml")).DocumentElement;
+  Check(CitaviRelations.VerifyCreatedPeriodical(f.P,written)==periodical,"V143 journal of this version");
+  foreach(bool foreign in new[]{true,false}){
+   var row=Doc("<entry/>").DocumentElement;
+   foreach(string field in "Name StandardAbbreviation UserAbbreviation1 UserAbbreviation2 Issn Eissn Pagination Notes CreatedBy ModifiedBy Protected".Split(' '))
+    row.SetAttribute(field,Convert.ToString(typeof(Periodical).GetProperty(field).GetValue(periodical,null),System.Globalization.CultureInfo.InvariantCulture)??"");
+   row.SetAttribute("created",periodical.CreatedOn.Ticks.ToString());row.SetAttribute("modified",(periodical.ModifiedOn.Ticks+(foreign?1:0)).ToString());row.SetAttribute("id",periodical.Id.ToString());
+   Check(written.GetAttribute("createdStamp")!=CitaviRelations.Hash(row),"V143 the new journal has no date");
+   written.SetAttribute("createdStamp",CitaviRelations.Hash(row));
+   if(foreign)RejectWith(delegate{CitaviRelations.VerifyCreatedPeriodical(f.P,written);},"Angelegte Zeitschrift wurde verändert","V143 foreign journal");
+   else{
+    Check(CitaviRelations.VerifyCreatedPeriodical(f.P,written)==periodical,"V143 journal of 1.4.2");
+    periodical.Issn="1234-5678";RejectWith(delegate{CitaviRelations.VerifyCreatedPeriodical(f.P,written);},"Angelegte Zeitschrift wurde verändert","V143 edited periodical with a journal of 1.4.2");
+   }
+  }
+  // The message names what is wrong with a file.
+  f=new Fixture();string inside=Path.Combine(f.Directory,"v143.pdf"),outside=Path.Combine(Path.GetTempPath(),"v143-"+Guid.NewGuid().ToString("N")+".pdf");
+  byte[] pdf=System.Text.Encoding.ASCII.GetBytes("%PDF-1.4\n%%EOF\n");File.WriteAllBytes(inside,pdf);File.WriteAllBytes(outside,pdf);
+  try{
+   string hash=CitaviPdfImport.Hash(inside);
+   foreach(var bad in new[]{new[]{outside,hash,"liegt nicht im Importordner"},new[]{outside+"x.pdf",hash,"liegt nicht im Importordner"},new[]{inside+"x.pdf",hash,"fehlt"},new[]{inside,new string('a',64),"SHA-256 passt nicht"}}){
+    var r=Send(f,"prepare-write-plan",Doc("<proposal operation='import-record'><record type='Book'><field name='Title'>V143</field><file source='"+bad[0]+"' sha256='"+bad[1]+"'/></record></proposal>").DocumentElement,null);
+    Check(!ok(r)&&r.InnerText.Contains(bad[2])&&r.InnerText.Contains(bad[0])&&!r.InnerText.Contains(hash),"V143 file message "+bad[2]+": "+r.InnerText);
+   }
+  }finally{File.Delete(outside);}
+ }
  static void R1Rebaseline(){
   var f=new Fixture();
-  Answering(v=>true,delegate{var r=RebaselineOrder(f);Check(r.GetAttribute("ok")=="false"&&shown.Count==0,"R1 without an earlier state there is nothing to ask about "+r.InnerText);});
+  Answering(v=>false,delegate{var r=RebaselineOrder(f);Check(r.GetAttribute("ok")=="true"&&shown.Count==0,"R1 without an earlier state there is nothing to ask about "+r.InnerText);});
   Go(f,Change(f,"Year","2020").OuterXml);
   Answering(v=>false,delegate{var r=RebaselineOrder(f);Check(r.GetAttribute("ok")=="true"&&shown.Count==0,"R1 an unchanged project asks nothing "+r.InnerText);});
   f.R.Title="By hand";f.P.References.Add(ReferenceType.Book).Title="Added by hand";string state=f.Safety.StateHash;
@@ -1972,7 +2076,9 @@ class C5PlanTests {
     Check(refused.GetAttribute("ok")=="false"&&refused.OuterXml.Contains("Archivbeleg fehlt")&&g.R.Title=="Second","1.3.0 after a day the archive is needed again "+refused.OuterXml);
    }finally{CitaviWritePlans.UtcNow=clock;}
    var r=Go(f,Change(f,"Title","Changed").OuterXml);Check(quiet(r)&&f.R.Title=="Changed","R1 no question without the option "+r.OuterXml);
+   r=RebaselineOrder(f);Check(quiet(r)&&r.GetAttribute("adoptedChanges")=="false"&&r["drift"]==null,"V143 nothing to report about an unchanged project "+r.OuterXml);
    f.R.Title="By hand";r=RebaselineOrder(f);Check(quiet(r),"R1 a new comparison asks nothing without the option "+r.OuterXml);
+   Check(r.GetAttribute("adoptedChanges")=="true"&&r["drift"].GetAttribute("modifiedCount")=="1"&&r["drift"].OuterXml.Contains(f.R.Id.ToString()),"V143 the answer names what was changed outside "+r.OuterXml);
    r=ImportNext(f,Import("One"),Import("Two"));Check(quiet(r)&&answer.Pending,"R1 a batch keeps the permission "+r.OuterXml);
    r=ImportNext(f,Import("Two"));Check(quiet(r)&&!answer.Pending&&f.P.References.Count==3,"R1 the batch ends with its last import "+r.OuterXml);
    ImportNext(f,Import("Three"),Import("Four"));r=ImportNext(f,Import("Other"));Check(quiet(r)&&!answer.Pending,"R1 another import ends the batch "+r.OuterXml);
@@ -2194,6 +2300,7 @@ class C5PlanTests {
   Tuple.Create("R1Meanwhile",(Action)R1Meanwhile,1),
   Tuple.Create("R1ImportBatch",(Action)R1ImportBatch,12),
   Tuple.Create("R1Rebaseline",(Action)R1Rebaseline,2),
+  Tuple.Create("V143",(Action)V143,9),
   Tuple.Create("R1Direct",(Action)R1Direct,1),
   Tuple.Create("R1Optional",(Action)R1Optional,6),
   Tuple.Create("R1BatchPermission",(Action)R1BatchPermission,22),

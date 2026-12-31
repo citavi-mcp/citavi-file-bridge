@@ -464,12 +464,13 @@ public static class CitaviRelations {
         var prop=item.GetType().GetProperty(field);
         prop.SetValue(item,prop.PropertyType.IsEnum?Enum.Parse(prop.PropertyType,value):(object)value,null);
     }
-    static string PeriodicalStamp(Periodical j) {
+    // Undoing an edit restores every field but leaves a new modification date. Journals up to 1.4.2 still hold the dated stamp.
+    static string PeriodicalStamp(Periodical j,bool dated=false) {
         var row=Doc("<entry/>").DocumentElement;
-        foreach(string field in PeriodicalFields.Concat(new[]{"Notes","CreatedBy","ModifiedBy","Protected"}))
+        foreach(string field in PeriodicalFields.Concat(dated?new[]{"Notes","CreatedBy","ModifiedBy","Protected"}:new[]{"Notes","CreatedBy","Protected"}))
             row.SetAttribute(field,CatalogueValue(j,field));
         row.SetAttribute("created",j.CreatedOn.Ticks.ToString());
-        row.SetAttribute("modified",j.ModifiedOn.Ticks.ToString());
+        if(dated)row.SetAttribute("modified",j.ModifiedOn.Ticks.ToString());
         row.SetAttribute("id",j.Id.ToString());
         return Hash(row);
     }
@@ -672,7 +673,7 @@ public static class CitaviRelations {
     internal static Periodical VerifyCreatedPeriodical(Project p,XmlElement journal) {
         var j=PeriodicalById(p,journal.GetAttribute("createdPeriodicalId"));
         if(j.Protected||j.References.Any()||j.EntityLinks.Any()||p.References.Any(r=>r.Periodical!=null&&r.Periodical.Id==j.Id)
-           ||PeriodicalStamp(j)!=journal.GetAttribute("createdStamp"))
+           ||!new[]{PeriodicalStamp(j),PeriodicalStamp(j,true)}.Contains(journal.GetAttribute("createdStamp")))
             throw new InvalidOperationException("Angelegte Zeitschrift wurde verändert oder verknüpft.");
         return j;
     }

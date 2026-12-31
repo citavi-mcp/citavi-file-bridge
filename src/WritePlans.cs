@@ -6220,6 +6220,7 @@ public static class CitaviWritePlans {
         if(currentSnapshot==null||currentSnapshot.DocumentElement==null||currentSnapshot.DocumentElement.Name!="CitaviExchangeData")throw new InvalidOperationException("Gueltiger aktueller Snapshot fuer Neuabgleich erforderlich.");
         bool clearBlock=command.GetAttribute("clearPermanentSaveBlock")=="true";
         bool clearing=clearBlock&&safety.PermanentSaveBlocked;
+        if(clearing)safety.RequireClearanceAllowed();else safety.RequireRebaselineAllowed();
         if(clearing&&p.ProjectType==ProjectType.DesktopCloud)RequireIdleUploads(p);
         var proof=command["archiveEvidence"];
         var synthPlan=Doc("<writePlan/>").DocumentElement;
@@ -6230,9 +6231,10 @@ public static class CitaviWritePlans {
             string newPlanId=Guid.NewGuid().ToString("N");
             var comparison=Comparison(p,projectPath,newPlanId,currentSnapshot);
             string importStatus=clearing?VerifyBlockedImportStateInSnapshot(safety,currentSnapshot.DocumentElement):"";
+            XmlElement drift;
+            bool differs=safety.DiffersFromCheckpoint(currentSnapshot.DocumentElement,out drift);
             if(approval!=null){
-                approval.End();XmlElement drift;
-                bool differs=safety.DiffersFromCheckpoint(currentSnapshot.DocumentElement,out drift);
+                approval.End();
                 if(!clearing)approval.RequireOpen();
                 if(clearing||differs&&approval.Each){
                     int seconds=WriteApproval.Seconds(command);
@@ -6261,6 +6263,9 @@ public static class CitaviWritePlans {
             result.SetAttribute("comparisonKind",safety.ComparisonKind);
             result.SetAttribute("safetyPlanId",safety.PlanId);
             result.SetAttribute("remoteVerified","false");
+            // Without a question the person learns from the answer that something else had changed the project.
+            result.SetAttribute("adoptedChanges",differs?"true":"false");
+            if(differs&&drift!=null)result.AppendChild(result.OwnerDocument.ImportNode(drift,true));
         }
     }
 
